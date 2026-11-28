@@ -1,19 +1,16 @@
 import React, { useState } from 'react';
 import {
   Coins,
-  Crown,
   Flame,
-  Globe,
   ListOrdered,
-  Maximize2,
-  MessageCircle,
   Play,
   Settings,
+  Shield,
   Trophy,
+  User,
   UserPlus,
   Volume2,
   VolumeX,
-  Zap,
 } from 'lucide-react';
 import { EGYPTIAN_CLUBS, TEXT } from '../data/customization';
 import { GameMode, Language, SaveData } from '../types/game';
@@ -38,9 +35,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onOpenLocker,
   onOpenStandings,
   onOpenSettings,
-  onToggleLanguage,
   onToggleMute,
-  onToggleFullscreen,
 }) => {
   const [imgError, setImgError] = useState(false);
   const lang: Language = saveData.language;
@@ -60,53 +55,63 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const currentRank = activeClub
     ? sortedStandings.findIndex((r) => r.clubId === activeClub.id) + 1
     : 0;
+  const clubStanding = activeClub
+    ? sortedStandings.find((r) => r.clubId === activeClub.id) || null
+    : null;
+
+  const roundNumber = Math.min(
+    saveData.league.matchesPlayed + 1,
+    saveData.league.seasonLength
+  );
 
   return (
-    <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-[#07080b] px-4 py-3 sm:px-8 sm:py-5">
-      {/* Mohamed Salah Stadium Hero Backdrop */}
+    <div
+      className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-[#07080b] py-2.5 sm:py-4"
+      style={{
+        paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+        paddingRight: 'max(1rem, env(safe-area-inset-right))',
+        paddingTop: 'max(0.625rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))',
+      }}
+    >
+      {/* Full-Bleed Mohamed Salah Stadium Backdrop */}
       {!imgError && (
         <img
           src="/src/assets/images/salah_stadium_hero_1795803760088.jpg"
           alt="Mohamed Salah - Penalty Soccer 2026/2027"
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[72%_25%] opacity-85"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[76%_20%]"
         />
       )}
 
-      {/* Measured contrast scrim preserving Salah on the right while keeping UI crisp */}
+      {/* Measured Scrim: crisp contrast on left controls, Salah unobstructed on right */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'linear-gradient(90deg, rgba(7,8,11,0.90) 0%, rgba(7,8,11,0.72) 48%, rgba(7,8,11,0.42) 100%), linear-gradient(180deg, rgba(7,8,11,0.72) 0%, rgba(7,8,11,0.18) 45%, rgba(7,8,11,0.88) 100%)',
+            'linear-gradient(90deg, rgba(7,8,11,0.90) 0%, rgba(7,8,11,0.78) 54%, rgba(7,8,11,0.22) 100%), linear-gradient(180deg, rgba(7,8,11,0.72) 0%, rgba(7,8,11,0.12) 48%, rgba(7,8,11,0.78) 100%)',
         }}
       />
 
-      {/* Top Bar */}
-      <header className="relative z-10 flex items-center justify-between gap-4 border-b border-white/15 pb-2.5">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#d4af37]/70 bg-[#0e131d]/90">
+      {/* Clean Single-Row Header */}
+      <header className="relative z-10 flex items-center justify-between gap-4 border-b border-white/12 pb-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#d4af37]/65 bg-[#0e131d]/90">
             <Trophy className="h-4 w-4 text-[#d4af37]" />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-base font-black tracking-tight text-white sm:text-xl drop-shadow">
-                {t.title}
-              </h1>
-              <span className="shrink-0 rounded border border-[#d4af37]/40 bg-[#d4af37]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#f3d26b] whitespace-nowrap">
-                النبراوي · Nabraawy
-              </span>
-            </div>
-            <p className="hidden text-[11px] font-medium text-slate-300 sm:block">
-              {t.subtitle}
-            </p>
+          <div className="flex items-baseline gap-2 min-w-0">
+            <h1 className="truncate text-sm font-black tracking-tight text-white sm:text-lg">
+              {t.title}
+            </h1>
+            <span className="hidden text-xs font-semibold text-[#f3d26b]/90 sm:inline whitespace-nowrap">
+              · النبراوي · Nabraawy
+            </span>
           </div>
         </div>
 
-        {/* Utility Actions */}
         <div className="flex items-center gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 rounded-lg border border-[#d4af37]/30 bg-black/50 px-2.5 py-1.5 text-sm font-extrabold text-[#f3d26b] tabular-nums backdrop-blur-sm">
+          <div className="flex items-center gap-1.5 px-2 py-1 text-sm font-black text-[#f3d26b] tabular-nums">
             <Coins className="h-4 w-4 text-[#d4af37]" />
             <span>{saveData.coins}</span>
           </div>
@@ -115,21 +120,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              soundEngine.playClick();
-              onToggleLanguage();
-            }}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/15 bg-black/50 px-2.5 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/15 transition whitespace-nowrap backdrop-blur-sm"
-          >
-            <Globe className="h-3.5 w-3.5 text-[#d4af37]" />
-            <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={onToggleMute}
             aria-label={saveData.muted ? t.unmute : t.mute}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/15 bg-black/50 text-slate-200 hover:bg-white/15 transition backdrop-blur-sm"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-black/50 text-slate-200 hover:bg-white/15 transition backdrop-blur-sm"
           >
             {saveData.muted ? (
               <VolumeX className="h-4 w-4 text-red-400" />
@@ -142,92 +135,156 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             type="button"
             onClick={() => {
               soundEngine.playClick();
-              onToggleFullscreen();
-            }}
-            aria-label={t.fullscreen}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/15 bg-black/50 text-slate-200 hover:bg-white/15 transition backdrop-blur-sm"
-          >
-            <Maximize2 className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playClick();
               onOpenSettings();
             }}
             aria-label={t.settings}
-            className="flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#d4af37]/50 bg-black/60 px-2.5 py-1.5 text-xs font-extrabold text-[#f3d26b] hover:bg-[#d4af37]/20 transition backdrop-blur-sm"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#d4af37]/50 bg-black/55 px-3 py-1.5 text-xs font-extrabold text-[#f3d26b] hover:bg-[#d4af37]/20 transition backdrop-blur-sm whitespace-nowrap"
           >
-            <Settings className="h-4 w-4" />
-            <span className="hidden sm:inline">{t.settings}</span>
+            <Settings className="h-4 w-4 shrink-0" />
+            <span>{t.settings}</span>
           </button>
         </div>
       </header>
 
-      {/* Main Landscape Grid */}
-      <main className="relative z-10 my-auto grid grid-cols-12 items-stretch gap-3 py-2 sm:gap-5">
-        {/* Primary Play Column (7 cols) */}
-        <div className="col-span-7 flex flex-col justify-center gap-2.5 sm:gap-3">
-          {/* Shootout Mode Hero CTA */}
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.unlock();
-              soundEngine.playClick();
-              onStartGame('shootout');
-            }}
-            className="group relative flex items-center justify-between overflow-hidden rounded-2xl border border-[#d4af37]/90 bg-gradient-to-r from-[#d4af37] via-[#e7c555] to-[#b58e22] px-5 py-3 text-start text-[#07080b] shadow-[0_12px_36px_rgba(212,175,55,0.28)] transition active:scale-[0.985] sm:py-4"
-          >
-            <div className="min-w-0">
-              <div className="text-base font-black sm:text-xl">
-                {activeClub ? t.playShootout : t.freeAgentPrompt}
-              </div>
-              <div className="mt-0.5 text-xs font-bold text-[#07080b]/85 sm:text-sm">
-                {activeClub && nextOpponentClub
-                  ? `${t.roundOfLabel} ${Math.min(
-                      saveData.league.matchesPlayed + 1,
-                      saveData.league.seasonLength
-                    )}/${saveData.league.seasonLength} · ${t.nextMatchVs} ${
-                      lang === 'ar'
-                        ? nextOpponentClub.nameAr
-                        : nextOpponentClub.nameEn
-                    }`
-                  : t.playShootoutDesc}
-              </div>
+      {/* Main Landscape Layout: Left Hub (cols 1-7) + Open Salah Showcase (cols 8-12) */}
+      <main className="relative z-10 my-auto grid grid-cols-12 items-center gap-3 py-1.5">
+        <div className="col-span-8 flex flex-col gap-2.5 sm:col-span-7">
+          {/* Refined Kick-Off Section */}
+          <section className="rounded-2xl border border-white/15 bg-[#0b1018]/82 p-3 shadow-xl backdrop-blur-md sm:p-4">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-300">
+              <span>{t.kickOffTitle} · {t.subtitle}</span>
+              {activeClub && (
+                <span className="font-mono text-[#f3d26b] tabular-nums">
+                  {t.roundOfLabel} {roundNumber}/{saveData.league.seasonLength}
+                </span>
+              )}
             </div>
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#07080b] text-[#f3d26b] shadow-md group-hover:scale-105 transition-transform">
-              <Play className="h-5 w-5 fill-current" />
-            </div>
-          </button>
 
-          {/* Secondary Mode + Clubs + League Standings Row */}
-          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            {/* Matchup Preview or Free Agent Callout */}
+            {activeClub && nextOpponentClub ? (
+              <div className="my-2 flex items-center justify-between gap-3 border-y border-white/10 py-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="h-4 w-4 shrink-0 rounded-full border border-white/50"
+                    style={{ backgroundColor: activeClub.primary }}
+                  />
+                  <span className="truncate text-sm font-black text-white sm:text-base">
+                    {lang === 'ar' ? activeClub.nameAr : activeClub.nameEn}
+                  </span>
+                </div>
+
+                <span className="shrink-0 font-display text-sm font-black tracking-widest text-[#f3d26b]">
+                  VS
+                </span>
+
+                <div className="flex items-center justify-end gap-2 min-w-0">
+                  <span className="truncate text-sm font-extrabold text-slate-200 sm:text-base">
+                    {lang === 'ar'
+                      ? nextOpponentClub.nameAr
+                      : nextOpponentClub.nameEn}
+                  </span>
+                  <span
+                    className="h-4 w-4 shrink-0 rounded-full border border-white/40"
+                    style={{ backgroundColor: nextOpponentClub.primary }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <p className="my-2 text-xs font-semibold text-slate-200 sm:text-sm">
+                {t.freeAgentPrompt}
+              </p>
+            )}
+
+            {/* Dominant Primary Kick-Off Action */}
             <button
               type="button"
               onClick={() => {
                 soundEngine.unlock();
                 soundEngine.playClick();
-                onStartGame('streak');
+                onStartGame('shootout');
               }}
-              className="flex flex-col justify-between rounded-xl border border-[#1a8a4b]/70 bg-[#0c2618]/85 p-2.5 text-start text-white hover:border-[#24b464] hover:bg-[#103320] active:scale-[0.98] transition backdrop-blur-sm sm:p-3"
+              className="group flex min-h-[48px] w-full items-center justify-between rounded-xl bg-gradient-to-r from-[#d4af37] via-[#e9c85e] to-[#ba9121] px-4 py-2.5 text-start text-[#07080b] shadow-[0_8px_24px_rgba(212,175,55,0.28)] transition active:scale-[0.985]"
             >
-              <div className="flex items-center justify-between">
-                <Flame className="h-4 w-4 text-[#4ade80]" />
-                <span className="text-[10px] font-bold text-[#86efac] tabular-nums">
-                  {saveData.bestStreak}
-                </span>
+              <div className="min-w-0">
+                <div className="text-sm font-black sm:text-base">
+                  {activeClub ? t.startPlayingNow : t.chooseClubAction}
+                </div>
+                <div className="text-[11px] font-bold text-[#07080b]/80 truncate">
+                  {activeClub ? t.playShootoutDesc : t.freeAgentSubtitle}
+                </div>
               </div>
-              <div className="mt-1.5">
-                <div className="text-xs font-extrabold sm:text-sm line-clamp-1">
-                  {t.playStreak}
-                </div>
-                <div className="mt-0.5 line-clamp-1 text-[10px] text-slate-300">
-                  {t.playStreakDesc}
-                </div>
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#07080b] text-[#f3d26b] transition-transform group-hover:scale-105">
+                <Play className="h-4 w-4 fill-current" />
               </div>
             </button>
 
+            {/* Clean 3 Secondary Controls */}
+            <div className="mt-2.5 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.unlock();
+                  soundEngine.playClick();
+                  onStartGame('streak');
+                }}
+                className="flex min-h-[44px] items-center justify-between rounded-xl border border-emerald-500/35 bg-emerald-950/55 px-2.5 py-1.5 text-start text-white hover:border-emerald-400/70 transition active:scale-[0.98]"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Flame className="h-4 w-4 shrink-0 text-[#4ade80]" />
+                  <span className="truncate text-xs font-extrabold">
+                    {t.playStreak}
+                  </span>
+                </div>
+                <span className="text-[11px] font-black text-[#86efac] tabular-nums">
+                  {saveData.bestStreak}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.unlock();
+                  soundEngine.playClick();
+                  onOpenLocker();
+                }}
+                className="flex min-h-[44px] items-center justify-between rounded-xl border border-[#d4af37]/35 bg-white/[0.05] px-2.5 py-1.5 text-start text-white hover:border-[#d4af37] transition active:scale-[0.98]"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <UserPlus className="h-4 w-4 shrink-0 text-[#f3d26b]" />
+                  <span className="truncate text-xs font-extrabold">
+                    {t.kits}
+                  </span>
+                </div>
+                <span className="text-[11px] font-black text-[#f3d26b] tabular-nums">
+                  {saveData.unlockedClubs.length}/{EGYPTIAN_CLUBS.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.unlock();
+                  soundEngine.playClick();
+                  onOpenStandings();
+                }}
+                className="flex min-h-[44px] items-center justify-between rounded-xl border border-white/15 bg-white/[0.05] px-2.5 py-1.5 text-start text-white hover:border-[#d4af37]/70 transition active:scale-[0.98]"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <ListOrdered className="h-4 w-4 shrink-0 text-[#f3d26b]" />
+                  <span className="truncate text-xs font-extrabold">
+                    {t.standingsTab}
+                  </span>
+                </div>
+                <span className="text-[11px] font-black text-[#f3d26b] tabular-nums">
+                  {currentRank > 0 ? `#${currentRank}` : `${saveData.league.matchesPlayed}/${saveData.league.seasonLength}`}
+                </span>
+              </button>
+            </div>
+          </section>
+
+          {/* Compact Dedicated Zone: Team Info & My Info */}
+          <section className="grid grid-cols-2 divide-x divide-white/12 rtl:divide-x-reverse rounded-2xl border border-white/15 bg-[#0b1018]/80 px-3 py-2.5 backdrop-blur-md">
+            {/* Team Info Half */}
             <button
               type="button"
               onClick={() => {
@@ -235,174 +292,106 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 soundEngine.playClick();
                 onOpenLocker();
               }}
-              className={`flex flex-col justify-between rounded-xl border p-2.5 text-start text-white active:scale-[0.98] transition backdrop-blur-sm sm:p-3 ${
-                activeClub
-                  ? 'border-[#d4af37]/45 bg-[#0f1420]/85 hover:border-[#d4af37]'
-                  : 'border-[#d4af37] bg-[#d4af37]/20 hover:bg-[#d4af37]/30'
-              }`}
+              className="flex flex-col justify-between pe-2.5 text-start hover:opacity-90 transition"
             >
-              <div className="flex items-center justify-between">
-                {activeClub ? (
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#f3d26b]">
+                  <Shield className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t.teamInfoTitle}</span>
+                </span>
+                {activeClub && (
+                  <span className="text-[11px] font-black text-white tabular-nums">
+                    {t.ratingShort} {activeClub.rating}
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-1 flex items-center gap-1.5">
+                {activeClub && (
                   <span
-                    className="inline-block h-4 w-4 rounded-full border"
+                    className="h-3 w-3 shrink-0 rounded-full border"
                     style={{
                       backgroundColor: activeClub.primary,
                       borderColor: activeClub.secondary,
                     }}
                   />
-                ) : (
-                  <UserPlus className="h-4 w-4 text-[#f3d26b]" />
                 )}
-                <span className="text-[10px] font-bold text-[#f3d26b] tabular-nums">
-                  {saveData.unlockedClubs.length}/{EGYPTIAN_CLUBS.length}
-                </span>
-              </div>
-              <div className="mt-1.5">
-                <div className="text-xs font-extrabold sm:text-sm line-clamp-1">
+                <span className="truncate text-xs font-black text-white sm:text-sm">
                   {activeClub
                     ? lang === 'ar'
                       ? activeClub.nameAr
                       : activeClub.nameEn
                     : t.freeAgentTitle}
-                </div>
-                <div className="mt-0.5 line-clamp-1 text-[10px] text-slate-300">
-                  {activeClub ? t.locker : t.freeAgentSubtitle}
-                </div>
+                </span>
+              </div>
+
+              <div className="mt-1 flex items-center gap-2 text-[11px] font-semibold text-slate-300 tabular-nums">
+                <span>
+                  {t.rankShort}: {currentRank > 0 ? `#${currentRank}` : '-'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {clubStanding ? `${clubStanding.points} ${t.pointsShort}` : t.chooseClubAction}
+                </span>
               </div>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.unlock();
-                soundEngine.playClick();
-                onOpenStandings();
-              }}
-              className="flex flex-col justify-between rounded-xl border border-white/20 bg-[#0e131d]/85 p-2.5 text-start text-white hover:border-[#d4af37]/70 active:scale-[0.98] transition backdrop-blur-sm sm:p-3"
-            >
-              <div className="flex items-center justify-between">
-                <ListOrdered className="h-4 w-4 text-[#f3d26b]" />
-                <span className="text-[10px] font-bold text-[#f3d26b] tabular-nums">
-                  {currentRank > 0
-                    ? `${t.rankBadge} #${currentRank}`
-                    : `${saveData.league.matchesPlayed}/${saveData.league.seasonLength}`}
+            {/* Player / My Info Half */}
+            <div className="flex flex-col justify-between ps-2.5 text-start">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="flex items-center gap-1.5 text-[11px] font-extrabold text-sky-300">
+                  <User className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t.playerInfoTitle}</span>
+                </span>
+                <span className="text-[10px] font-bold text-slate-300 truncate">
+                  {t.playerRoleLabel}
                 </span>
               </div>
-              <div className="mt-1.5">
-                <div className="text-xs font-extrabold sm:text-sm line-clamp-1">
-                  {t.standingsTab}
+
+              <div className="mt-1.5 grid grid-cols-3 gap-1 text-center tabular-nums">
+                <div>
+                  <div className="font-display text-base font-black text-white leading-none">
+                    {saveData.totalGoals}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-slate-400">
+                    {t.goals}
+                  </div>
                 </div>
-                <div className="mt-0.5 line-clamp-1 text-[10px] text-slate-300">
-                  {t.seasonLabel} {saveData.league.seasonNumber} ·{' '}
-                  {saveData.league.matchesPlayed}/{saveData.league.seasonLength}
+                <div>
+                  <div className="font-display text-base font-black text-[#4ade80] leading-none">
+                    {saveData.totalSaves}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-slate-400">
+                    {t.saves}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-display text-base font-black text-[#f3d26b] leading-none">
+                    {saveData.matchesWon}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-slate-400">
+                    {t.wins}
+                  </div>
                 </div>
               </div>
-            </button>
-          </div>
+            </div>
+          </section>
         </div>
 
-        {/* Right Club Power & Stats Column (5 cols) */}
-        <div className="col-span-5 flex flex-col justify-between rounded-2xl border border-white/15 bg-[#0b0f17]/82 p-3 backdrop-blur-md sm:p-4">
-          {activeClub ? (
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-slate-200 truncate">
-                  {t.clubPowerTitle}
-                </span>
-                <span className="flex shrink-0 items-center gap-1 rounded-md border border-[#d4af37]/50 bg-[#d4af37]/20 px-2 py-0.5 font-display text-xs font-black text-[#f3d26b] tabular-nums">
-                  <Zap className="h-3 w-3" />
-                  {activeClub.rating}
-                </span>
-              </div>
-
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {activeClub.stars.map((star, idx) => (
-                  <span
-                    key={star.number + '-' + idx}
-                    className="rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-bold text-slate-200"
-                  >
-                    {idx + 1}. {lang === 'ar' ? star.nameAr : star.nameEn}
-                  </span>
-                ))}
-                <span className="rounded-md border border-[#d4af37]/60 bg-[#d4af37]/20 px-1.5 py-0.5 text-[10px] font-black text-[#f3d26b]">
-                  5. {t.fifthTakerYou}
-                </span>
-              </div>
-
-              <div className="mt-1 text-[10px] text-slate-400">
-                {t.autoDifficultyNote}
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col items-start justify-center gap-1">
-              <div className="flex items-center gap-1.5 text-xs font-black text-[#f3d26b]">
-                <Crown className="h-4 w-4" />
-                <span>{t.freeAgentTitle}</span>
-              </div>
-              <p className="text-[11px] leading-snug text-slate-300">
-                {t.freeAgentSubtitle}
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  onOpenLocker();
-                }}
-                className="mt-1 rounded-lg bg-[#d4af37] px-3 py-1 text-[11px] font-black text-[#07080b]"
-              >
-                {t.clubsTab}
-              </button>
-            </div>
-          )}
-
-          {/* Clean Career Telemetry */}
-          <div className="my-1.5 grid grid-cols-3 divide-x divide-white/10 rtl:divide-x-reverse border-y border-white/10 py-2 text-center">
-            <div>
-              <div className="font-display text-lg font-extrabold text-white tabular-nums sm:text-xl">
-                {saveData.totalGoals}
-              </div>
-              <div className="text-[10px] font-medium text-slate-400">
-                {t.goals}
-              </div>
-            </div>
-            <div>
-              <div className="font-display text-lg font-extrabold text-[#4ade80] tabular-nums sm:text-xl">
-                {saveData.totalSaves}
-              </div>
-              <div className="text-[10px] font-medium text-slate-400">
-                {t.saves}
-              </div>
-            </div>
-            <div>
-              <div className="font-display text-lg font-extrabold text-[#f3d26b] tabular-nums sm:text-xl">
-                {saveData.matchesWon}
-              </div>
-              <div className="text-[10px] font-medium text-slate-400">
-                {t.wins}
-              </div>
-            </div>
-          </div>
-
-          {/* WhatsApp Developer Support Link */}
-          <a
-            href="https://wa.me/201034910183"
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => soundEngine.playClick()}
-            className="flex min-h-[36px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/60 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-900/60 active:scale-[0.98] transition"
-          >
-            <MessageCircle className="h-4 w-4 shrink-0" />
-            <span className="truncate">{t.supportDev}</span>
-          </a>
-        </div>
+        {/* Right 5 columns kept open so Mohamed Salah shines cleanly */}
+        <div className="hidden sm:block sm:col-span-5" aria-hidden="true" />
       </main>
 
-      {/* Quiet Footer Metadata */}
+      {/* Quiet Footer */}
       <footer className="relative z-10 flex items-center justify-between text-[11px] font-medium text-slate-400">
         <span>
-          <strong className="text-[#f3d26b]">النبراوي · Nabraawy</strong> · {t.brand}
+          <strong className="text-[#f3d26b]">النبراوي · Nabraawy</strong> ·{' '}
+          {t.brand}
         </span>
-        <span dir="ltr">+20 103 491 0183</span>
+        <span>
+          {t.seasonLabel} {saveData.league.seasonNumber} ·{' '}
+          {saveData.league.matchesPlayed}/{saveData.league.seasonLength}
+        </span>
       </footer>
     </div>
   );

@@ -8,7 +8,6 @@ import {
   Coins,
   ListOrdered,
   Maximize2,
-  MessageCircle,
   Pause,
   Play,
   RotateCcw,
@@ -934,15 +933,17 @@ export const GameView: React.FC<GameViewProps> = ({
                 <span>{t.restart}</span>
               </button>
 
-              <a
-                href="https://wa.me/201034910183"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/50 text-xs font-bold text-emerald-300 hover:bg-emerald-900/60 transition"
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  onOpenSettings();
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#d4af37]/40 bg-[#d4af37]/10 text-xs font-bold text-[#f3d26b] hover:bg-[#d4af37]/20 transition"
               >
-                <MessageCircle className="h-4 w-4" />
-                <span>{t.supportDev}</span>
-              </a>
+                <Settings className="h-4 w-4" />
+                <span>{t.settings}</span>
+              </button>
 
               <button
                 type="button"

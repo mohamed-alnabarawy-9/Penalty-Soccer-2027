@@ -320,7 +320,7 @@ export default function App() {
     : null;
 
   return (
-    <div className="fixed inset-0 h-dvh w-screen overflow-hidden bg-[#07080b] text-white">
+    <div className="fixed inset-0 h-dvh w-dvw overflow-hidden bg-[#07080b] text-white">
       {screen === 'splash' && (
         <SplashScreen lang={lang} onFinish={() => setScreen('menu')} />
       )}
