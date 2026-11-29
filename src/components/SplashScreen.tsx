@@ -44,7 +44,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           alt="Mohamed Salah - Penalty Soccer 2026/2027"
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[74%_22%]"
+          className="pointer-events-none absolute inset-0 h-full w-full scale-[0.98] object-cover object-[76%_18%]"
         />
       )}
 

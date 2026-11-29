@@ -1,10 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   ArrowRight,
+  Award,
   Check,
   Coins,
   Crown,
+  Dumbbell,
+  Flame,
+  HeartPulse,
   ListOrdered,
   Lock,
   Shield,
@@ -15,23 +20,47 @@ import {
 import {
   ACHIEVEMENTS,
   BALLS,
+  computeTakerLineup,
   EGYPTIAN_CLUBS,
+  getEffectiveOverall,
+  getFitnessRecoveryCost,
+  getShotUpgradeCost,
+  getStaminaUpgradeCost,
+  STARTER_CLUB_IDS,
   TEXT,
 } from '../data/customization';
-import { Language, SaveData } from '../types/game';
 import { soundEngine } from '../game/sound';
-import { sortStandings } from '../utils/storage';
+import { Language, SaveData } from '../types/game';
+import {
+  getAchievementProgress,
+  getPreTransferNews,
+  getUnclaimedAchievementsCount,
+  sortStandings,
+} from '../utils/storage';
 
-export type LockerTab = 'clubs' | 'standings' | 'balls' | 'achievements';
+export type LockerTab =
+  | 'training'
+  | 'clubs'
+  | 'standings'
+  | 'balls'
+  | 'achievements';
 
 interface LockerModalProps {
   lang: Language;
   saveData: SaveData;
   initialTab?: LockerTab;
   onClose: () => void;
-  onBuyOrEquipClub: (clubId: string) => void;
+  onEquipClub: (clubId: string) => void;
+  onAcceptTransferOffer: (clubId: string) => void;
+  onUpgradeShot: () => void;
+  onUpgradeStamina: () => void;
+  onRecoverFitness: () => void;
   onBuyOrEquipBall: (ballId: string) => void;
   onStartNewSeason: () => void;
+  onClaimAchievement: (id: string) => void;
+  onClaimAllAchievements: () => void;
+  onUpdatePlayerName: (name: string) => void;
+  onOpenPodium?: () => void;
 }
 
 export const LockerModal: React.FC<LockerModalProps> = ({
@@ -39,19 +68,54 @@ export const LockerModal: React.FC<LockerModalProps> = ({
   saveData,
   initialTab = 'clubs',
   onClose,
-  onBuyOrEquipClub,
+  onEquipClub,
+  onAcceptTransferOffer,
+  onUpgradeShot,
+  onUpgradeStamina,
+  onRecoverFitness,
   onBuyOrEquipBall,
   onStartNewSeason,
+  onClaimAchievement,
+  onClaimAllAchievements,
+  onUpdatePlayerName,
+  onOpenPodium,
 }) => {
   const [tab, setTab] = useState<LockerTab>(initialTab);
+  const [nameInput, setNameInput] = useState(saveData.registeredPlayerName || 'النبراوي');
+  const [nameSavedFlash, setNameSavedFlash] = useState(false);
   const t = TEXT[lang];
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
 
-  const eliteClubs = EGYPTIAN_CLUBS.filter((c) => c.tier === 'elite');
-  const otherClubs = EGYPTIAN_CLUBS.filter((c) => c.tier !== 'elite');
+  useEffect(() => {
+    setNameInput(saveData.registeredPlayerName || 'النبراوي');
+  }, [saveData.registeredPlayerName]);
+
+  const activeClub =
+    EGYPTIAN_CLUBS.find((c) => c.id === saveData.selectedClubId) ||
+    EGYPTIAN_CLUBS.find((c) => STARTER_CLUB_IDS.includes(c.id)) ||
+    EGYPTIAN_CLUBS[EGYPTIAN_CLUBS.length - 1];
+
+  const profile = saveData.playerProfile;
+  const effectiveOvr = getEffectiveOverall(profile);
+  const shotCost = getShotUpgradeCost(profile.shotPowerLevel);
+  const staminaCost = getStaminaUpgradeCost(profile.staminaLevel);
+  const recoveryCost = getFitnessRecoveryCost(profile.fitness);
+  const takerLineup = computeTakerLineup(
+    activeClub,
+    effectiveOvr,
+    saveData.registeredPlayerName
+  );
+  const transferNews = getPreTransferNews(saveData);
+
+  const starterClubs = EGYPTIAN_CLUBS.filter((c) =>
+    STARTER_CLUB_IDS.includes(c.id)
+  );
+  const otherClubs = EGYPTIAN_CLUBS.filter(
+    (c) => !STARTER_CLUB_IDS.includes(c.id)
+  );
   const isFreeAgent = !saveData.selectedClubId;
 
   const sortedStandings = sortStandings(saveData.league.standings);
@@ -59,10 +123,14 @@ export const LockerModal: React.FC<LockerModalProps> = ({
   const seasonDone =
     saveData.league.matchesPlayed >= saveData.league.seasonLength;
 
+  const transferOffers = saveData.league.transferOffers ?? [];
+  const unclaimedAchCount = getUnclaimedAchievementsCount(saveData);
+  const claimedAchSet = new Set(saveData.claimedAchievements || []);
+
   const renderClubCard = (club: (typeof EGYPTIAN_CLUBS)[number]) => {
     const unlocked = saveData.unlockedClubs.includes(club.id);
     const selected = saveData.selectedClubId === club.id;
-    const canAfford = saveData.coins >= club.price;
+    const isStarter = STARTER_CLUB_IDS.includes(club.id);
     const isElite = club.tier === 'elite';
 
     return (
@@ -72,7 +140,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
           selected
             ? 'border-[#d4af37] bg-[#d4af37]/12'
             : isElite
-            ? 'border-[#d4af37]/40 bg-[#15120a]/90'
+            ? 'border-[#d4af37]/35 bg-[#15120a]/90'
             : 'border-white/10 bg-white/[0.03]'
         }`}
       >
@@ -82,7 +150,13 @@ export const LockerModal: React.FC<LockerModalProps> = ({
               <Zap className="h-3 w-3" />
               {club.rating}
             </span>
-            {isElite && <Crown className="h-3.5 w-3.5 text-[#f3d26b]" />}
+            {isElite ? (
+              <Crown className="h-3.5 w-3.5 text-[#f3d26b]" />
+            ) : isStarter ? (
+              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] text-emerald-300">
+                {lang === 'ar' ? 'بداية' : 'Start'}
+              </span>
+            ) : null}
           </div>
           <div className="relative my-1 flex h-11 w-11 items-center justify-center rounded-xl bg-[#07090e]">
             <svg viewBox="0 0 64 64" className="h-8 w-8">
@@ -111,16 +185,14 @@ export const LockerModal: React.FC<LockerModalProps> = ({
 
         <button
           type="button"
-          disabled={!unlocked && !canAfford}
-          onClick={() => onBuyOrEquipClub(club.id)}
-          className={`mt-2 flex min-h-[34px] w-full items-center justify-center gap-1 rounded-lg text-[11px] font-bold transition ${
+          disabled={!unlocked}
+          onClick={() => unlocked && onEquipClub(club.id)}
+          className={`mt-2 flex min-h-[34px] w-full items-center justify-center gap-1 rounded-lg text-[10px] font-bold transition ${
             selected
               ? 'bg-[#d4af37] text-[#07080b]'
               : unlocked
-              ? 'bg-white/10 text-white hover:bg-white/20'
-              : canAfford
-              ? 'bg-[#0e6b38] text-white hover:bg-[#138547]'
-              : 'cursor-not-allowed bg-white/5 text-slate-500'
+              ? 'bg-emerald-700/80 text-white hover:bg-emerald-600'
+              : 'cursor-not-allowed bg-white/5 text-slate-400'
           }`}
         >
           {selected ? (
@@ -132,10 +204,8 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             <span>{t.equip}</span>
           ) : (
             <>
-              <Lock className="h-3 w-3" />
-              <span className="tabular-nums">
-                {t.buy} · {club.price}
-              </span>
+              <Lock className="h-3 w-3 shrink-0" />
+              <span className="truncate">{t.lockedByTransfer}</span>
             </>
           )}
         </button>
@@ -144,8 +214,8 @@ export const LockerModal: React.FC<LockerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md">
-      <div className="flex h-full max-h-[460px] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#d4af37]/35 bg-[#0c1018] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-3">
+      <div className="flex h-full max-h-[480px] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#d4af37]/35 bg-[#0c1018] shadow-2xl">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
@@ -164,8 +234,14 @@ export const LockerModal: React.FC<LockerModalProps> = ({
               )}
               <span>{t.back}</span>
             </button>
-            <h2 className="text-sm font-extrabold text-white sm:text-lg">
-              {tab === 'standings' ? t.leagueTableTitle : t.locker}
+            <h2 className="text-sm font-extrabold text-white sm:text-base">
+              {tab === 'standings'
+                ? t.leagueTableTitle
+                : tab === 'training'
+                ? t.trainingTab
+                : tab === 'achievements'
+                ? t.missionsTab
+                : t.locker}
             </h2>
             <div className="flex items-center gap-1.5 text-sm font-bold text-[#f3d26b] tabular-nums">
               <Coins className="h-4 w-4 text-[#d4af37]" />
@@ -173,77 +249,371 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1 rounded-lg bg-white/5 p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setTab('clubs');
-                }}
-                className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                  tab === 'clubs'
-                    ? 'bg-[#d4af37] text-[#07080b]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <Crown className="h-3.5 w-3.5" />
-                <span>{t.kits}</span>
-              </button>
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-white/5 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setTab('training');
+              }}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                tab === 'training'
+                  ? 'bg-[#d4af37] text-[#07080b]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Dumbbell className="h-3.5 w-3.5" />
+              <span>{t.trainingTab}</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setTab('standings');
-                }}
-                className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                  tab === 'standings'
-                    ? 'bg-[#d4af37] text-[#07080b]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <ListOrdered className="h-3.5 w-3.5" />
-                <span>{t.standingsTab}</span>
-              </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setTab('clubs');
+              }}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                tab === 'clubs'
+                  ? 'bg-[#d4af37] text-[#07080b]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Crown className="h-3.5 w-3.5" />
+              <span>{t.clubsTab}</span>
+              {transferOffers.length > 0 && (
+                <span className="ms-0.5 rounded-full bg-emerald-500 px-1.5 text-[10px] font-black text-[#07080b]">
+                  {transferOffers.length}
+                </span>
+              )}
+            </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setTab('balls');
-                }}
-                className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                  tab === 'balls'
-                    ? 'bg-[#d4af37] text-[#07080b]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <Shield className="h-3.5 w-3.5" />
-                <span>{t.balls}</span>
-              </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setTab('standings');
+              }}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                tab === 'standings'
+                  ? 'bg-[#d4af37] text-[#07080b]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <ListOrdered className="h-3.5 w-3.5" />
+              <span>{t.standingsTab}</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setTab('achievements');
-                }}
-                className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                  tab === 'achievements'
-                    ? 'bg-[#d4af37] text-[#07080b]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <Trophy className="h-3.5 w-3.5" />
-                <span>{t.achievements}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setTab('balls');
+              }}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                tab === 'balls'
+                  ? 'bg-[#d4af37] text-[#07080b]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Shield className="h-3.5 w-3.5" />
+              <span>{t.balls}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setTab('achievements');
+              }}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                tab === 'achievements'
+                  ? 'bg-[#d4af37] text-[#07080b]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              <span>{t.missionsTab}</span>
+              {unclaimedAchCount > 0 && (
+                <span className="ms-0.5 rounded-full bg-red-600 px-1.5 text-[10px] font-black text-white tabular-nums">
+                  {unclaimedAchCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-3.5">
+          {/* TRAINING, FITNESS & 5-TAKER ORDER TAB */}
+          {tab === 'training' && (
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
+              {/* Left 7 cols: Player Stats, Upgrades & Fitness Recovery */}
+              <div className="space-y-3 md:col-span-7">
+                {/* Overall & Fitness Status */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-xl border border-[#d4af37]/40 bg-gradient-to-br from-[#d4af37]/15 to-transparent p-3">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                      <span>{t.overallLabel}</span>
+                      <Activity className="h-4 w-4 text-[#f3d26b]" />
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2">
+                      <span className="font-display text-3xl font-black text-white tabular-nums">
+                        {effectiveOvr}
+                      </span>
+                      {effectiveOvr < profile.overall && (
+                        <span className="text-xs font-bold text-red-400 tabular-nums">
+                          ({profile.overall})
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[10px] text-slate-400">
+                      {t.autoDifficultyNote}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-white/15 bg-white/[0.03] p-3">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                      <span>{t.fitnessLabel}</span>
+                      <HeartPulse
+                        className={`h-4 w-4 ${
+                          profile.fitness < 60
+                            ? 'text-red-400'
+                            : 'text-emerald-400'
+                        }`}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-baseline justify-between">
+                      <span
+                        className={`font-display text-2xl font-black tabular-nums ${
+                          profile.fitness < 35
+                            ? 'text-red-400'
+                            : profile.fitness < 60
+                            ? 'text-amber-300'
+                            : 'text-emerald-400'
+                        }`}
+                      >
+                        {Math.round(profile.fitness)}%
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-400">
+                        {profile.fitness >= 60 ? t.fitnessReady : ''}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className={`h-full transition-all ${
+                          profile.fitness < 35
+                            ? 'bg-red-500'
+                            : profile.fitness < 60
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-400'
+                        }`}
+                        style={{
+                          width: `${Math.max(4, Math.min(100, profile.fitness))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {profile.fitness < 60 && (
+                  <div className="rounded-xl border border-red-500/40 bg-red-950/35 px-3 py-2 text-xs font-bold text-red-200">
+                    {t.fatigueWarning}
+                  </div>
+                )}
+
+                {/* Registered Jersey Name Editor (Shown on back of 3D jersey + Transfer News) */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    soundEngine.playClick();
+                    onUpdatePlayerName(nameInput);
+                    setNameSavedFlash(true);
+                    window.setTimeout(() => setNameSavedFlash(false), 1600);
+                  }}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2"
+                >
+                  <label className="text-xs font-bold text-slate-300">
+                    {t.playerNameLabel}:
+                  </label>
+                  <div className="flex flex-1 items-center justify-end gap-2">
+                    <input
+                      type="text"
+                      maxLength={18}
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      placeholder={t.playerNamePlaceholder}
+                      className="min-w-[130px] flex-1 max-w-[210px] rounded-lg border border-white/15 bg-black/50 px-2.5 py-1.5 text-xs font-extrabold text-white outline-none focus:border-[#d4af37]"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-[#d4af37] px-3 py-1.5 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] transition"
+                    >
+                      {nameSavedFlash ? '✓' : t.saveNameBtn}
+                    </button>
+                  </div>
+                </form>
+
+                {/* Upgrade & Recovery Actions */}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {/* Shot Power Upgrade */}
+                  <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                        <span>{t.shotPowerLabel}</span>
+                        <Flame className="h-4 w-4 text-orange-400" />
+                      </div>
+                      <div className="mt-1 font-display text-2xl font-black text-white tabular-nums">
+                        {profile.shotPowerLevel}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        profile.shotPowerLevel >= 99 ||
+                        saveData.coins < shotCost
+                      }
+                      onClick={onUpgradeShot}
+                      className={`mt-2.5 flex min-h-[36px] w-full items-center justify-center gap-1 rounded-lg text-xs font-black transition ${
+                        profile.shotPowerLevel >= 99
+                          ? 'bg-white/10 text-slate-400'
+                          : saveData.coins >= shotCost
+                          ? 'bg-[#d4af37] text-[#07080b] hover:bg-[#f0cd5e]'
+                          : 'cursor-not-allowed bg-white/5 text-slate-500'
+                      }`}
+                    >
+                      {profile.shotPowerLevel >= 99 ? (
+                        <span>{t.maxedOut}</span>
+                      ) : (
+                        <>
+                          <span>{t.upgradeShotBtn}</span>
+                          <span className="tabular-nums">· {shotCost}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Stamina Upgrade */}
+                  <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                        <span>{t.staminaLabel}</span>
+                        <Zap className="h-4 w-4 text-sky-400" />
+                      </div>
+                      <div className="mt-1 font-display text-2xl font-black text-white tabular-nums">
+                        {profile.staminaLevel}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        profile.staminaLevel >= 99 ||
+                        saveData.coins < staminaCost
+                      }
+                      onClick={onUpgradeStamina}
+                      className={`mt-2.5 flex min-h-[36px] w-full items-center justify-center gap-1 rounded-lg text-xs font-black transition ${
+                        profile.staminaLevel >= 99
+                          ? 'bg-white/10 text-slate-400'
+                          : saveData.coins >= staminaCost
+                          ? 'bg-sky-500 text-[#07080b] hover:bg-sky-400'
+                          : 'cursor-not-allowed bg-white/5 text-slate-500'
+                      }`}
+                    >
+                      {profile.staminaLevel >= 99 ? (
+                        <span>{t.maxedOut}</span>
+                      ) : (
+                        <>
+                          <span>{t.upgradeStaminaBtn}</span>
+                          <span className="tabular-nums">· {staminaCost}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Fitness Recovery */}
+                  <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                        <span>{t.fitnessLabel}</span>
+                        <HeartPulse className="h-4 w-4 text-emerald-400" />
+                      </div>
+                      <div className="mt-1 font-display text-2xl font-black text-emerald-400 tabular-nums">
+                        {Math.round(profile.fitness)}%
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        profile.fitness >= 100 ||
+                        saveData.coins < recoveryCost
+                      }
+                      onClick={onRecoverFitness}
+                      className={`mt-2.5 flex min-h-[36px] w-full items-center justify-center gap-1 rounded-lg text-xs font-black transition ${
+                        profile.fitness >= 100
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : saveData.coins >= recoveryCost
+                          ? 'bg-emerald-500 text-[#07080b] hover:bg-emerald-400'
+                          : 'cursor-not-allowed bg-white/5 text-slate-500'
+                      }`}
+                    >
+                      {profile.fitness >= 100 ? (
+                        <span>100%</span>
+                      ) : (
+                        <>
+                          <span>{t.recoverFitnessBtn}</span>
+                          <span className="tabular-nums">· {recoveryCost}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right 5 cols: 5-Taker Club Lineup Ranked by Rating */}
+              <div className="rounded-xl border border-white/10 bg-[#080b10] p-3 md:col-span-5">
+                <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
+                  <span className="text-xs font-extrabold text-[#f3d26b]">
+                    {t.clubPowerTitle}
+                  </span>
+                  <span className="text-[11px] font-bold text-slate-400">
+                    {lang === 'ar' ? activeClub.shortAr : activeClub.shortEn}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  {takerLineup.map((entry) => (
+                    <div
+                      key={`${entry.slot}-${entry.nameEn}`}
+                      className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs ${
+                        entry.isPlayer
+                          ? 'border-[#d4af37] bg-[#d4af37]/15 font-black text-white'
+                          : 'border-white/5 bg-white/[0.02] text-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`flex h-5 w-5 items-center justify-center rounded font-display text-[11px] font-black tabular-nums ${
+                            entry.isPlayer
+                              ? 'bg-[#d4af37] text-[#07080b]'
+                              : 'bg-white/10 text-slate-300'
+                          }`}
+                        >
+                          #{entry.slot}
+                        </span>
+                        <span>
+                          {lang === 'ar' ? entry.nameAr : entry.nameEn}
+                        </span>
+                      </div>
+                      <span className="font-display text-xs font-black text-[#f3d26b] tabular-nums">
+                        OVR {entry.rating}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* CLUBS & TRANSFER MARKET TAB (NO COIN BUYING!) */}
           {tab === 'clubs' && (
             <div className="space-y-4">
               {isFreeAgent && (
@@ -254,25 +624,104 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                       {t.freeAgentPrompt}
                     </span>
                   </div>
-                  <span className="shrink-0 font-display text-sm font-black text-[#f3d26b] tabular-nums">
-                    {saveData.coins} {t.coins}
-                  </span>
                 </div>
               )}
 
+              {/* End-of-Season Transfer Market Offers */}
+              <div className="rounded-xl border border-[#d4af37]/40 bg-gradient-to-br from-[#d4af37]/10 to-transparent p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-black text-[#f3d26b]">
+                    <Award className="h-4 w-4" />
+                    <span>{t.transferMarketTitle}</span>
+                  </div>
+                  <span className="text-[11px] text-slate-300">
+                    {t.transferMarketHint}
+                  </span>
+                </div>
+
+                {transferOffers.length > 0 && (
+                  <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {transferOffers.map((offer) => {
+                      const club = clubLookup.get(offer.clubId);
+                      if (!club) return null;
+                      return (
+                        <div
+                          key={offer.clubId}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-[#d4af37]/50 bg-[#080c14] p-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="h-3 w-3 shrink-0 rounded-full border border-white/40"
+                                style={{ backgroundColor: club.primary }}
+                              />
+                              <span className="truncate text-xs font-black text-white">
+                                {lang === 'ar' ? club.nameAr : club.nameEn}
+                              </span>
+                              <span className="rounded bg-[#d4af37]/20 px-1.5 py-0.5 text-[10px] font-black text-[#f3d26b] tabular-nums">
+                                {club.rating}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 truncate text-[10px] text-slate-300">
+                              {lang === 'ar' ? offer.reasonAr : offer.reasonEn}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onAcceptTransferOffer(offer.clubId)}
+                            className="shrink-0 rounded-lg bg-[#d4af37] px-3 py-2 text-[11px] font-black text-[#07080b] hover:bg-[#f0cd5e] transition"
+                          >
+                            {t.acceptOffer} (+{offer.signingBonus})
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Pre-Transfer Scouting News (Active 5 Rounds Prior to Market) */}
+              {transferNews.items.length > 0 && (
+                <div className="rounded-xl border border-sky-400/40 bg-sky-950/25 p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2 text-xs font-black text-sky-300">
+                    <span>{t.transferRumorsTitle}</span>
+                    <span className="rounded bg-black/40 px-2 py-0.5 text-[10px] tabular-nums">
+                      {t.transferRumorsSub}: {transferNews.roundsRemaining}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {transferNews.items.map((item) => (
+                      <div
+                        key={item.clubId}
+                        className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/40 px-2.5 py-2 text-xs font-bold text-slate-100"
+                      >
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-white/40"
+                          style={{ backgroundColor: item.primary }}
+                        />
+                        <span className="truncate">
+                          {lang === 'ar' ? item.headlineAr : item.headlineEn}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Starter Clubs (Free) */}
               <div>
-                <div className="mb-2 flex items-center gap-1.5 text-xs font-extrabold text-[#f3d26b]">
-                  <Crown className="h-3.5 w-3.5" />
-                  <span>{t.eliteTier}</span>
+                <div className="mb-2 text-xs font-extrabold text-emerald-300">
+                  {t.freeAgentTitle}
                 </div>
                 <div className="grid grid-cols-3 gap-2.5">
-                  {eliteClubs.map(renderClubCard)}
+                  {starterClubs.map(renderClubCard)}
                 </div>
               </div>
 
+              {/* Higher Tier Clubs (Earned via Transfer Market) */}
               <div>
                 <div className="mb-2 text-xs font-bold text-slate-300">
-                  {t.leagueTier}
+                  {t.eliteTier} & {t.leagueTier}
                 </div>
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-5">
                   {otherClubs.map(renderClubCard)}
@@ -281,9 +730,9 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             </div>
           )}
 
+          {/* LEAGUE STANDINGS & END OF SEASON AWARDS TAB */}
           {tab === 'standings' && (
             <div className="space-y-3">
-              {/* Season Status & Position Reward Banner */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
                 <div className="text-xs font-bold text-slate-200">
                   {t.seasonLabel} {saveData.league.seasonNumber} ·{' '}
@@ -298,51 +747,121 @@ export const LockerModal: React.FC<LockerModalProps> = ({
               </div>
 
               {seasonDone && saveData.league.pendingSeasonReward && (() => {
+                const reward = saveData.league.pendingSeasonReward;
                 const championRow = sortedStandings[0];
                 const championClub = championRow
                   ? clubLookup.get(championRow.clubId)
                   : undefined;
-                const isPlayerChampion =
-                  saveData.league.pendingSeasonReward.rank === 1;
+                const isPlayerChampion = reward.rank === 1;
+                const isPlayerRunnerUp = reward.rank === 2;
                 return (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-[#d4af37] bg-gradient-to-r from-[#d4af37]/25 via-[#f4ce65]/20 to-[#d4af37]/15 px-4 py-3 shadow-lg">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5 text-xs font-black text-[#f3d26b]">
-                        <Trophy className="h-4 w-4" />
-                        <span>
-                          {isPlayerChampion
-                            ? t.seasonChampionYou
-                            : t.seasonCompleteTitle}
-                        </span>
-                      </div>
-                      {championClub && (
-                        <div className="text-xs font-extrabold text-white">
-                          {t.leagueChampionLabel}:{' '}
-                          <span className="text-[#f3d26b]">
-                            {lang === 'ar'
-                              ? championClub.nameAr
-                              : championClub.nameEn}
-                          </span>{' '}
-                          ({championRow.points} {t.ptsCol})
+                  <div className="space-y-2.5 rounded-xl border-2 border-[#d4af37] bg-gradient-to-r from-[#d4af37]/20 via-[#f4ce65]/15 to-[#d4af37]/10 px-4 py-3 shadow-lg">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-xs font-black text-[#f3d26b]">
+                          <Trophy className="h-4 w-4" />
+                          <span>
+                            {isPlayerChampion
+                              ? t.championHeadline
+                              : isPlayerRunnerUp
+                              ? t.runnerUpHeadline
+                              : t.seasonCompleteTitle}
+                          </span>
                         </div>
-                      )}
-                      <div className="text-xs font-bold text-slate-200 tabular-nums">
-                        {t.yourFinalRank}: #
-                        {saveData.league.pendingSeasonReward.rank} ·{' '}
-                        {t.seasonRewardEarned}: +
-                        {saveData.league.pendingSeasonReward.coins} {t.coins}
+                        {championClub && (
+                          <div className="text-xs font-extrabold text-white">
+                            {t.leagueChampionLabel}:{' '}
+                            <span className="text-[#f3d26b]">
+                              {lang === 'ar'
+                                ? championClub.nameAr
+                                : championClub.nameEn}
+                            </span>{' '}
+                            ({championRow.points} {t.ptsCol})
+                          </div>
+                        )}
+                        <div className="text-xs font-bold text-slate-200 tabular-nums">
+                          {t.yourFinalRank}: #{reward.rank} ·{' '}
+                          {t.seasonRewardEarned}: +{reward.coins} {t.coins}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {onOpenPodium && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundEngine.playClick();
+                              onOpenPodium();
+                            }}
+                            className="flex items-center gap-1 rounded-lg border border-[#d4af37]/70 bg-black/50 px-3 py-2 text-xs font-black text-[#f3d26b] hover:bg-[#d4af37]/20 transition"
+                          >
+                            <Trophy className="h-3.5 w-3.5" />
+                            <span>{t.viewPodiumBtn}</span>
+                          </button>
+                        )}
+                        {transferOffers.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundEngine.playClick();
+                              setTab('clubs');
+                            }}
+                            className="rounded-lg border border-emerald-400 bg-emerald-950/70 px-3 py-2 text-xs font-black text-emerald-200 hover:bg-emerald-900 transition"
+                          >
+                            {t.clubsTab} ({transferOffers.length})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.playClick();
+                            onStartNewSeason();
+                          }}
+                          className="rounded-lg bg-[#d4af37] px-3.5 py-2 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] transition"
+                        >
+                          {t.startNewSeason}
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundEngine.playClick();
-                        onStartNewSeason();
-                      }}
-                      className="rounded-lg bg-[#d4af37] px-3.5 py-2 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] transition"
-                    >
-                      {t.startNewSeason}
-                    </button>
+
+                    {/* Individual Season Awards */}
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div
+                        className={`flex items-center justify-between rounded-lg border px-3 py-1.5 text-xs ${
+                          reward.goldenBootWinner
+                            ? 'border-[#d4af37] bg-[#d4af37]/20 text-white'
+                            : 'border-white/10 bg-black/30 text-slate-400'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 font-bold">
+                          <Flame className="h-3.5 w-3.5 text-orange-400" />
+                          <span>{t.goldenBootAward}</span>
+                        </span>
+                        <span className="font-display font-black tabular-nums">
+                          {reward.goldenBootWinner
+                            ? `✓ +${reward.goldenBootBonus}`
+                            : `${reward.seasonGoals}/12`}
+                        </span>
+                      </div>
+
+                      <div
+                        className={`flex items-center justify-between rounded-lg border px-3 py-1.5 text-xs ${
+                          reward.bestSaveWinner
+                            ? 'border-emerald-400 bg-emerald-950/40 text-white'
+                            : 'border-white/10 bg-black/30 text-slate-400'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 font-bold">
+                          <Shield className="h-3.5 w-3.5 text-emerald-400" />
+                          <span>{t.bestSaveAward}</span>
+                        </span>
+                        <span className="font-display font-black tabular-nums">
+                          {reward.bestSaveWinner
+                            ? `✓ +${reward.bestSaveBonus}`
+                            : `${reward.seasonSaves}/10`}
+                        </span>
+                      </div>
+                    </div>
                   </div>
                 );
               })()}
@@ -352,7 +871,9 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-white/10 bg-white/[0.04] text-[11px] font-bold text-slate-400">
-                      <th className="px-2.5 py-2 text-center w-9">{t.rankCol}</th>
+                      <th className="w-9 px-2.5 py-2 text-center">
+                        {t.rankCol}
+                      </th>
                       <th className="px-2.5 py-2 text-start">{t.clubCol}</th>
                       <th className="px-2 py-2 text-center">{t.playedCol}</th>
                       <th className="px-2 py-2 text-center">{t.wonCol}</th>
@@ -435,6 +956,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             </div>
           )}
 
+          {/* BALLS TAB */}
           {tab === 'balls' && (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {BALLS.map((ball) => {
@@ -498,7 +1020,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                         <>
                           <Lock className="h-3.5 w-3.5" />
                           <span className="tabular-nums">
-                            {t.buy} · {ball.price}
+                            {ball.price} {t.coins}
                           </span>
                         </>
                       )}
@@ -509,54 +1031,155 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             </div>
           )}
 
+          {/* MISSIONS & ACHIEVEMENTS TAB (Manual Reward Claiming) */}
           {tab === 'achievements' && (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {ACHIEVEMENTS.map((ach) => {
-                const done = saveData.unlockedAchievements.includes(ach.id);
-                return (
-                  <div
-                    key={ach.id}
-                    className={`flex items-center justify-between rounded-xl border p-3.5 ${
-                      done
-                        ? 'border-[#d4af37]/60 bg-[#d4af37]/10'
-                        : 'border-white/10 bg-white/[0.03]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
-                          done
-                            ? 'bg-[#d4af37] text-[#07080b]'
-                            : 'bg-white/10 text-slate-400'
-                        }`}
-                      >
-                        <Trophy className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <h3 className="text-sm font-bold text-white">
-                          {lang === 'ar' ? ach.titleAr : ach.titleEn}
-                        </h3>
-                        <p className="text-xs text-slate-400">
-                          {lang === 'ar' ? ach.descAr : ach.descEn}
-                        </p>
-                      </div>
-                    </div>
+            <div className="space-y-3">
+              {/* Top Summary Bar + Claim All */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#d4af37]/35 bg-gradient-to-r from-[#d4af37]/15 via-white/[0.03] to-transparent px-4 py-2.5">
+                <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-200">
+                  <span className="flex items-center gap-1.5 text-[#f3d26b]">
+                    <Trophy className="h-4 w-4" />
+                    <span>
+                      {saveData.unlockedAchievements.length} / {ACHIEVEMENTS.length}{' '}
+                      {t.unlocked}
+                    </span>
+                  </span>
+                  {unclaimedAchCount > 0 && (
+                    <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-black text-emerald-300 tabular-nums">
+                      {unclaimedAchCount} {t.readyToClaimLabel}
+                    </span>
+                  )}
+                </div>
 
-                    <div className="shrink-0 text-end">
-                      <span
-                        className={`text-xs font-bold tabular-nums ${
-                          done ? 'text-[#f3d26b]' : 'text-slate-400'
+                {unclaimedAchCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClaimAllAchievements}
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#d4af37] px-4 text-xs font-black text-[#07080b] shadow-lg hover:bg-[#f0cd5e] active:scale-95 transition"
+                  >
+                    <Coins className="h-3.5 w-3.5" />
+                    <span>{t.claimAllBtn}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Sorted Mission Cards: Claimable -> In Progress -> Claimed */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {[...ACHIEVEMENTS]
+                  .sort((a, b) => {
+                    const aUn = saveData.unlockedAchievements.includes(a.id);
+                    const bUn = saveData.unlockedAchievements.includes(b.id);
+                    const aCl = claimedAchSet.has(a.id);
+                    const bCl = claimedAchSet.has(b.id);
+                    const aRank = aUn && !aCl ? 0 : !aUn ? 1 : 2;
+                    const bRank = bUn && !bCl ? 0 : !bUn ? 1 : 2;
+                    return aRank - bRank;
+                  })
+                  .map((ach) => {
+                    const completed = saveData.unlockedAchievements.includes(ach.id);
+                    const claimed = claimedAchSet.has(ach.id);
+                    const readyToClaim = completed && !claimed;
+                    const prog = getAchievementProgress(saveData, ach.id);
+                    const pct = Math.min(
+                      100,
+                      Math.round((Math.min(prog.current, prog.target) / prog.target) * 100)
+                    );
+
+                    return (
+                      <div
+                        key={ach.id}
+                        className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition ${
+                          readyToClaim
+                            ? 'border-[#d4af37] bg-[#d4af37]/15 shadow-[0_0_20px_rgba(212,175,55,0.16)]'
+                            : claimed
+                            ? 'border-emerald-500/35 bg-emerald-950/20'
+                            : 'border-white/10 bg-white/[0.03]'
                         }`}
                       >
-                        +{ach.reward}
-                      </span>
-                      <div className="text-[11px] text-slate-400">
-                        {done ? t.unlocked : t.locked}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3">
+                            <div
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
+                                readyToClaim
+                                  ? 'bg-[#d4af37] text-[#07080b]'
+                                  : claimed
+                                  ? 'bg-emerald-500/25 text-emerald-300'
+                                  : 'bg-white/10 text-slate-400'
+                              }`}
+                            >
+                              {claimed ? (
+                                <Check className="h-5 w-5" />
+                              ) : (
+                                <Trophy className="h-5 w-5" />
+                              )}
+                            </div>
+                            <div>
+                              <h3 className="text-sm font-bold text-white">
+                                {lang === 'ar' ? ach.titleAr : ach.titleEn}
+                              </h3>
+                              <p className="text-xs text-slate-400">
+                                {lang === 'ar' ? ach.descAr : ach.descEn}
+                              </p>
+                            </div>
+                          </div>
+
+                          <span
+                            className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-black tabular-nums ${
+                              readyToClaim
+                                ? 'bg-[#d4af37]/25 text-[#f3d26b]'
+                                : claimed
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-white/5 text-slate-300'
+                            }`}
+                          >
+                            <Coins className="h-3 w-3" />+{ach.reward}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex-1">
+                            <div className="mb-1 flex items-center justify-between text-[10px] font-bold text-slate-400 tabular-nums">
+                              <span>
+                                {Math.min(prog.current, prog.target)} / {prog.target}
+                              </span>
+                              <span>{pct}%</span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                              <div
+                                className={`h-full transition-all ${
+                                  readyToClaim
+                                    ? 'bg-[#d4af37]'
+                                    : claimed
+                                    ? 'bg-emerald-400'
+                                    : 'bg-cyan-400/75'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          {readyToClaim ? (
+                            <button
+                              type="button"
+                              onClick={() => onClaimAchievement(ach.id)}
+                              className="shrink-0 rounded-lg bg-[#d4af37] px-3 py-1.5 text-xs font-black text-[#07080b] shadow hover:bg-[#f0cd5e] active:scale-95 transition"
+                            >
+                              {t.claimRewardBtn}
+                            </button>
+                          ) : claimed ? (
+                            <span className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                              {t.claimedDone}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[11px] font-bold text-slate-500">
+                              {t.locked}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                );
-              })}
+                    );
+                  })}
+              </div>
             </div>
           )}
         </div>

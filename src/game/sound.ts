@@ -2,28 +2,36 @@ class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
   private musicEnabled = true;
+  private musicVolume = 0.55;
   private themeDucked = false;
   private noiseBuffer: AudioBuffer | null = null;
   private ambienceGain: GainNode | null = null;
   private ambienceSource: AudioBufferSourceNode | null = null;
 
-  // Official Egyptian Stadium Cheer Anthem state
+  // Calm & Energetic Football Theme state
   private themeMasterGain: GainNode | null = null;
   private themeTimerId: number | null = null;
   private themeRunning = false;
   private nextStepTime = 0;
   private currentStep = 0;
+  private ambienceMode: 'menu' | 'match' = 'menu';
+  private commentaryEnabled = false;
+
+  constructor() {
+    // Voice TTS disabled to guarantee zero mobile audio-thread stutter
+  }
 
   public setMuted(muted: boolean) {
     this.muted = muted;
     if (this.ambienceGain && this.ctx) {
-      this.ambienceGain.gain.setTargetAtTime(
-        muted ? 0 : 0.032,
-        this.ctx.currentTime,
-        0.1
-      );
+      const target = muted ? 0 : this.ambienceMode === 'menu' ? 0.068 : 0.11;
+      this.ambienceGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.1);
     }
     this.updateThemeGain();
+  }
+
+  public setCommentaryEnabled(enabled: boolean) {
+    this.commentaryEnabled = enabled;
   }
 
   public setMusicEnabled(enabled: boolean) {
@@ -35,14 +43,24 @@ class SoundEngine {
     }
   }
 
+  public setMusicVolume(volume: number) {
+    this.musicVolume = Math.max(0, Math.min(1, volume));
+    this.updateThemeGain();
+  }
+
+  public getMusicVolume(): number {
+    return this.musicVolume;
+  }
+
   public setThemeDucking(ducked: boolean) {
     this.themeDucked = ducked;
     this.updateThemeGain();
   }
 
   private getTargetThemeVolume(): number {
-    if (this.muted || !this.musicEnabled) return 0;
-    return this.themeDucked ? 0.11 : 0.22;
+    if (this.muted || !this.musicEnabled || this.musicVolume <= 0.005) return 0;
+    const base = this.themeDucked ? 0.18 : 0.36;
+    return base * this.musicVolume;
   }
 
   private updateThemeGain() {
@@ -50,7 +68,7 @@ class SoundEngine {
       this.themeMasterGain.gain.setTargetAtTime(
         this.getTargetThemeVolume(),
         this.ctx.currentTime,
-        0.12
+        0.09
       );
     }
   }
@@ -97,6 +115,9 @@ class SoundEngine {
     if (ctx && this.musicEnabled && !this.themeRunning) {
       this.startOfficialTheme();
     }
+    if (ctx && !this.ambienceSource) {
+      this.startStadiumAmbience(this.ambienceMode);
+    }
   }
 
   public startOfficialTheme() {
@@ -114,21 +135,21 @@ class SoundEngine {
     this.themeRunning = true;
     this.nextStepTime = ctx.currentTime + 0.06;
 
-    // 16th-note step duration at ~122 BPM (~0.123s per 16th note)
-    const stepDuration = 60 / 122 / 4;
+    // Uplifting yet smooth 104 BPM 16th-note pulse (~0.144s per step)
+    const stepDuration = 60 / 104 / 4;
 
     this.themeTimerId = window.setInterval(() => {
       if (!this.ctx || !this.themeRunning) return;
       if (this.ctx.state !== 'running') return;
 
-      while (this.nextStepTime < this.ctx.currentTime + 0.2) {
-        if (!this.muted && this.musicEnabled) {
+      while (this.nextStepTime < this.ctx.currentTime + 0.22) {
+        if (!this.muted && this.musicEnabled && this.musicVolume > 0.005) {
           this.scheduleAnthemStep(this.currentStep, this.nextStepTime, stepDuration);
         }
         this.nextStepTime += stepDuration;
         this.currentStep = (this.currentStep + 1) % 64;
       }
-    }, 65);
+    }, 80);
   }
 
   public stopOfficialTheme() {
@@ -146,171 +167,178 @@ class SoundEngine {
 
     const barStep = step % 16;
 
-    // 1. Egyptian Maqsoum / Stadium Drum Beat ("Dum - Tak - - Tak - Dum - - Tak - -")
-    const isDum = barStep === 0 || barStep === 6 || barStep === 8;
-    const isStrongClap = barStep === 4 || barStep === 12;
-    const isTablaTak =
-      barStep === 2 || barStep === 4 || barStep === 10 || barStep === 12 || barStep === 14;
-
-    if (isDum) {
+    // 1. Soft Warm Stadium Heartbeat Kick + Gentle Brushed Pulse (energetic without harsh snap)
+    const isKick = barStep === 0 || barStep === 6 || barStep === 8 || (barStep === 14 && step % 32 >= 16);
+    if (isKick) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(barStep === 0 ? 128 : 108, time);
+      osc.frequency.setValueAtTime(barStep === 0 ? 104 : 88, time);
       osc.frequency.exponentialRampToValueAtTime(42, time + 0.14);
 
-      gain.gain.setValueAtTime(barStep === 0 ? 0.52 : 0.38, time);
-      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
+      gain.gain.setValueAtTime(barStep === 0 ? 0.36 : 0.24, time);
+      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
 
       osc.connect(gain);
       gain.connect(out);
       osc.start(time);
-      osc.stop(time + 0.17);
+      osc.stop(time + 0.19);
     }
 
-    if (isTablaTak && this.noiseBuffer) {
-      const clap = ctx.createBufferSource();
-      clap.buffer = this.noiseBuffer;
+    if ((barStep === 4 || barStep === 12 || barStep === 2 || barStep === 10) && this.noiseBuffer) {
+      const shaker = ctx.createBufferSource();
+      shaker.buffer = this.noiseBuffer;
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(isStrongClap ? 1550 : 2100, time);
-      filter.Q.value = isStrongClap ? 1.1 : 2.2;
+      const isBackbeat = barStep === 4 || barStep === 12;
+      filter.frequency.setValueAtTime(isBackbeat ? 1900 : 2800, time);
+      filter.Q.value = isBackbeat ? 1.4 : 2.6;
 
       const gain = ctx.createGain();
-      gain.gain.setValueAtTime(isStrongClap ? 0.34 : 0.17, time);
-      gain.gain.exponentialRampToValueAtTime(0.001, time + (isStrongClap ? 0.11 : 0.065));
+      gain.gain.setValueAtTime(isBackbeat ? 0.095 : 0.045, time);
+      gain.gain.exponentialRampToValueAtTime(0.001, time + (isBackbeat ? 0.08 : 0.045));
 
-      clap.connect(filter);
+      shaker.connect(filter);
       filter.connect(gain);
       gain.connect(out);
-      clap.start(time);
-      clap.stop(time + 0.12);
+      shaker.start(time);
+      shaker.stop(time + 0.09);
     }
 
-    // 2. Heroic Egyptian Brass & Stadium Chant Melody (64-step / 4-bar celebratory loop in D Hijaz / D Minor)
-    // Notes (Hz): D4=293.66, Eb4=311.13, E4=329.63, F4=349.23, F#4=369.99, G4=392.0, A4=440.0, Bb4=466.16, C5=523.25, D5=587.33
-    const melodyMap: Record<number, [number, number]> = {
-      // Bar 1: Heroic Pharaohs Stadium Horn Fanfare ("مصر.. يا أم الدنيا")
-      0: [293.66, 2],
-      2: [440.0, 2],
-      4: [466.16, 2],
-      6: [440.0, 2],
-      8: [392.0, 2],
-      10: [369.99, 2],
-      12: [392.0, 2],
-      14: [440.0, 2],
-      // Bar 2: Ascending Cheer ("هيه هيه.. شجع مصر!")
-      16: [587.33, 2],
-      18: [523.25, 2],
-      20: [466.16, 2],
-      22: [440.0, 2],
-      24: [392.0, 2],
-      26: [369.99, 2],
-      28: [293.66, 4],
-      // Bar 3: Rhythmic Crowd Chant Stabs ("شجع شجع يا مصري!")
-      32: [440.0, 2],
-      35: [440.0, 1],
-      36: [466.16, 2],
-      38: [440.0, 2],
-      40: [392.0, 2],
-      42: [369.99, 2],
-      44: [311.13, 2],
-      46: [369.99, 2],
-      // Bar 4: Triumphant Resolution & Stadium Roar Pickup
-      48: [440.0, 3],
-      52: [392.0, 2],
-      54: [369.99, 2],
-      56: [311.13, 2],
-      58: [293.66, 6],
+    // 2. Warm Atmospheric Football Pad Chords every bar (Dm9 -> Bbmaj7 -> Gm7 -> A7sus4)
+    const chordMap: Record<number, number[]> = {
+      0: [146.83, 220.0, 261.63, 329.63], // Dm9 (calm emotional uplift)
+      16: [116.54, 174.61, 220.0, 293.66], // Bbmaj7 (heroic wide stadium horizon)
+      32: [196.0, 233.08, 293.66, 349.23], // Gm7 (forward drive)
+      48: [164.81, 220.0, 293.66, 329.63], // Asus4/A7 (inspiring resolve)
+    };
+    const chord = chordMap[step];
+    if (chord) {
+      const chordDur = stepDur * 15.5;
+      chord.forEach((freq) => {
+        const pOsc = ctx.createOscillator();
+        pOsc.type = 'triangle';
+        pOsc.frequency.setValueAtTime(freq, time);
+
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(780, time);
+
+        const pGain = ctx.createGain();
+        pGain.gain.setValueAtTime(0.001, time);
+        pGain.gain.linearRampToValueAtTime(0.068, time + 0.28);
+        pGain.gain.setValueAtTime(0.055, time + chordDur * 0.65);
+        pGain.gain.exponentialRampToValueAtTime(0.001, time + chordDur);
+
+        pOsc.connect(lp);
+        lp.connect(pGain);
+        pGain.connect(out);
+        pOsc.start(time);
+        pOsc.stop(time + chordDur + 0.04);
+      });
+    }
+
+    // 3. Smooth Inspiring Pluck Motif (mellow sine + warm triangle octave, gentle on ears)
+    const motifMap: Record<number, [number, number]> = {
+      0: [293.66, 3],
+      3: [349.23, 3],
+      6: [440.0, 4],
+      10: [392.0, 2],
+      12: [349.23, 4],
+      16: [293.66, 3],
+      19: [349.23, 3],
+      22: [466.16, 4],
+      26: [440.0, 2],
+      28: [392.0, 4],
+      32: [349.23, 3],
+      35: [392.0, 3],
+      38: [440.0, 3],
+      41: [523.25, 3],
+      44: [440.0, 4],
+      48: [392.0, 3],
+      51: [440.0, 3],
+      54: [392.0, 3],
+      57: [349.23, 3],
+      60: [329.63, 4],
     };
 
-    const note = melodyMap[step];
+    const note = motifMap[step];
     if (note) {
       const [freq, durSteps] = note;
-      const dur = durSteps * stepDur * 0.92;
+      const dur = durSteps * stepDur * 1.1;
 
       const osc1 = ctx.createOscillator();
       const osc2 = ctx.createOscillator();
-      osc1.type = 'sawtooth';
+      osc1.type = 'sine';
       osc2.type = 'triangle';
       osc1.frequency.setValueAtTime(freq, time);
-      osc2.frequency.setValueAtTime(freq * 0.5, time); // warm octave reinforcement
+      osc2.frequency.setValueAtTime(freq * 2, time);
 
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(1750, time);
-      lp.frequency.exponentialRampToValueAtTime(950, time + dur);
+      lp.frequency.setValueAtTime(1450, time);
+      lp.frequency.exponentialRampToValueAtTime(620, time + dur);
 
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.001, time);
-      gain.gain.linearRampToValueAtTime(0.16, time + 0.025);
-      gain.gain.setValueAtTime(0.13, time + Math.max(0.04, dur * 0.65));
-      gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
+      const g1 = ctx.createGain();
+      g1.gain.setValueAtTime(0.001, time);
+      g1.gain.linearRampToValueAtTime(0.14, time + 0.02);
+      g1.gain.exponentialRampToValueAtTime(0.001, time + dur);
+
+      const g2 = ctx.createGain();
+      g2.gain.setValueAtTime(0.001, time);
+      g2.gain.linearRampToValueAtTime(0.04, time + 0.015);
+      g2.gain.exponentialRampToValueAtTime(0.001, time + dur * 0.55);
 
       osc1.connect(lp);
-      osc2.connect(lp);
-      lp.connect(gain);
-      gain.connect(out);
+      osc2.connect(g2);
+      g2.connect(lp);
+      lp.connect(g1);
+      g1.connect(out);
 
       osc1.start(time);
       osc2.start(time);
-      osc1.stop(time + dur + 0.02);
-      osc2.stop(time + dur + 0.02);
+      osc1.stop(time + dur + 0.03);
+      osc2.stop(time + dur + 0.03);
     }
 
-    // 3. Warm Bassline anchoring each bar (D2 - Gm - Eb - D2)
+    // 4. Warm Rolling Bass Anchor
     const bassMap: Record<number, number> = {
       0: 73.42, // D2
       8: 73.42,
-      16: 98.0, // G2
-      24: 73.42, // D2
-      32: 116.54, // Bb2
-      40: 98.0, // G2
-      48: 77.78, // Eb2
-      56: 73.42, // D2
+      16: 58.27, // Bb1
+      24: 58.27,
+      32: 98.0, // G2
+      40: 98.0,
+      48: 82.41, // E2
+      56: 110.0, // A2
     };
     const bassFreq = bassMap[step];
     if (bassFreq) {
       const bOsc = ctx.createOscillator();
       const bGain = ctx.createGain();
-      bOsc.type = 'triangle';
+      bOsc.type = 'sine';
       bOsc.frequency.setValueAtTime(bassFreq, time);
       bGain.gain.setValueAtTime(0.001, time);
-      bGain.gain.linearRampToValueAtTime(0.24, time + 0.03);
-      bGain.gain.exponentialRampToValueAtTime(0.001, time + stepDur * 7.2);
+      bGain.gain.linearRampToValueAtTime(0.22, time + 0.04);
+      bGain.gain.exponentialRampToValueAtTime(0.001, time + stepDur * 7.5);
       bOsc.connect(bGain);
       bGain.connect(out);
       bOsc.start(time);
-      bOsc.stop(time + stepDur * 7.4);
-    }
-
-    // 4. Periodic Stadium Crowd Swell ("Oooooh!") on bar 1 and bar 3 downbeats
-    if ((step === 0 || step === 32) && this.noiseBuffer) {
-      const crowd = ctx.createBufferSource();
-      crowd.buffer = this.noiseBuffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(620, time);
-      bp.frequency.linearRampToValueAtTime(980, time + 0.7);
-      bp.Q.value = 0.9;
-
-      const cGain = ctx.createGain();
-      cGain.gain.setValueAtTime(0.005, time);
-      cGain.gain.linearRampToValueAtTime(0.14, time + 0.35);
-      cGain.gain.exponentialRampToValueAtTime(0.001, time + 1.4);
-
-      crowd.connect(bp);
-      bp.connect(cGain);
-      cGain.connect(out);
-      crowd.start(time);
-      crowd.stop(time + 1.45);
+      bOsc.stop(time + stepDur * 7.8);
     }
   }
 
-  public startStadiumAmbience() {
+  public startStadiumAmbience(mode: 'menu' | 'match' = 'match') {
+    this.ambienceMode = mode;
     const ctx = this.ensureContext();
-    if (!ctx || !this.noiseBuffer || this.ambienceSource) return;
+    if (!ctx || !this.noiseBuffer) return;
+
+    const targetGain = this.muted ? 0 : mode === 'menu' ? 0.072 : 0.115;
+    if (this.ambienceSource && this.ambienceGain) {
+      this.ambienceGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.2);
+      return;
+    }
 
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -318,11 +346,11 @@ class SoundEngine {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = 580;
-    filter.Q.value = 0.65;
+    filter.frequency.value = 680;
+    filter.Q.value = 0.58;
 
     const gain = ctx.createGain();
-    gain.gain.value = this.muted ? 0 : 0.032;
+    gain.gain.value = targetGain;
 
     src.connect(filter);
     filter.connect(gain);
@@ -524,28 +552,45 @@ class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // Massive stadium roar
+    // Explosive layered stadium goal roar (low chest swell + bright crowd cheer)
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(600, now);
-      filter.frequency.linearRampToValueAtTime(1250, now + 0.45);
-      filter.Q.value = 0.6;
+      filter.frequency.setValueAtTime(520, now);
+      filter.frequency.linearRampToValueAtTime(1420, now + 0.38);
+      filter.frequency.linearRampToValueAtTime(860, now + 2.3);
+      filter.Q.value = 0.52;
 
       const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(0.02, now);
-      nGain.gain.linearRampToValueAtTime(0.28, now + 0.25);
-      nGain.gain.setValueAtTime(0.24, now + 1.0);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + 2.1);
+      nGain.gain.setValueAtTime(0.04, now);
+      nGain.gain.linearRampToValueAtTime(0.46, now + 0.16);
+      nGain.gain.setValueAtTime(0.38, now + 1.25);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 2.65);
 
       src.connect(filter);
       filter.connect(nGain);
       nGain.connect(ctx.destination);
       src.start(now);
-      src.stop(now + 2.15);
+      src.stop(now + 2.7);
+
+      // Deep stadium bass roar underneath
+      const subSrc = ctx.createBufferSource();
+      subSrc.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(280, now);
+      const subGain = ctx.createGain();
+      subGain.gain.setValueAtTime(0.03, now);
+      subGain.gain.linearRampToValueAtTime(0.26, now + 0.14);
+      subGain.gain.exponentialRampToValueAtTime(0.001, now + 2.1);
+      subSrc.connect(lp);
+      lp.connect(subGain);
+      subGain.connect(ctx.destination);
+      subSrc.start(now);
+      subSrc.stop(now + 2.15);
     }
 
     // Celebratory stadium brass chord (C5 - E5 - G5 - C6)
@@ -558,17 +603,17 @@ class SoundEngine {
       filter.type = 'lowpass';
       filter.frequency.setValueAtTime(2200, now);
 
-      const start = now + idx * 0.055;
+      const start = now + idx * 0.05;
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.001, start);
-      gain.gain.linearRampToValueAtTime(0.065, start + 0.05);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.75);
+      gain.gain.linearRampToValueAtTime(0.068, start + 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.78);
 
       osc.connect(filter);
       filter.connect(gain);
       gain.connect(ctx.destination);
       osc.start(start);
-      osc.stop(start + 0.8);
+      osc.stop(start + 0.82);
     });
   }
 
@@ -578,25 +623,42 @@ class SoundEngine {
     if (!ctx) return;
 
     const now = ctx.currentTime;
+    // Authentic collective stadium groan ("Ooooohhh...") with descending vowel formant
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(520, now);
-      filter.frequency.linearRampToValueAtTime(280, now + 0.7);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(760, now);
+      filter.frequency.exponentialRampToValueAtTime(270, now + 1.05);
+      filter.Q.value = 1.65;
 
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.02, now);
-      gain.gain.linearRampToValueAtTime(0.14, now + 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+      gain.gain.linearRampToValueAtTime(0.28, now + 0.14);
+      gain.gain.setValueAtTime(0.22, now + 0.45);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 1.25);
 
       src.connect(filter);
       filter.connect(gain);
       gain.connect(ctx.destination);
       src.start(now);
-      src.stop(now + 0.9);
+      src.stop(now + 1.3);
     }
+
+    // Subtle low disappointed chord swell
+    const sighOsc = ctx.createOscillator();
+    const sighGain = ctx.createGain();
+    sighOsc.type = 'triangle';
+    sighOsc.frequency.setValueAtTime(215, now + 0.04);
+    sighOsc.frequency.exponentialRampToValueAtTime(142, now + 0.72);
+    sighGain.gain.setValueAtTime(0.001, now);
+    sighGain.gain.linearRampToValueAtTime(0.065, now + 0.1);
+    sighGain.gain.exponentialRampToValueAtTime(0.001, now + 0.76);
+    sighOsc.connect(sighGain);
+    sighGain.connect(ctx.destination);
+    sighOsc.start(now);
+    sighOsc.stop(now + 0.8);
   }
 
   public playCoin() {
@@ -640,6 +702,156 @@ class SoundEngine {
       osc.start(t);
       osc.stop(t + 0.5);
     });
+  }
+
+  public playCrowdCheerBurst(intensity = 1) {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const clamped = Math.max(0.4, Math.min(1.3, intensity));
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(540, now);
+      filter.frequency.linearRampToValueAtTime(1180, now + 0.75);
+      filter.frequency.linearRampToValueAtTime(760, now + 2.3);
+      filter.Q.value = 0.75;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.02, now);
+      gain.gain.linearRampToValueAtTime(0.34 * clamped, now + 0.4);
+      gain.gain.setValueAtTime(0.28 * clamped, now + 1.4);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 2.8);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 2.85);
+    }
+
+    // Heroic stadium horn swell
+    [293.66, 440, 587.33].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const start = now + 0.1 + idx * 0.07;
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.07 * clamped, start + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.95);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 1.0);
+    });
+  }
+
+  private triggerStadiumCrowdReaction(kind: 'tense' | 'goal' | 'save' | 'miss') {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+
+    if (this.ambienceGain) {
+      const base = this.ambienceMode === 'menu' ? 0.072 : 0.115;
+      const peak =
+        kind === 'goal'
+          ? 0.25
+          : kind === 'save'
+          ? 0.2
+          : kind === 'miss'
+          ? 0.17
+          : 0.15;
+      const hold = kind === 'goal' ? 2.5 : 1.7;
+      this.ambienceGain.gain.cancelScheduledValues(now);
+      this.ambienceGain.gain.setTargetAtTime(peak, now, 0.1);
+      this.ambienceGain.gain.setTargetAtTime(base, now + hold, 0.45);
+    }
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      if (kind === 'tense') {
+        bp.frequency.setValueAtTime(500, now);
+        bp.frequency.linearRampToValueAtTime(880, now + 1.45);
+        bp.Q.value = 0.85;
+      } else if (kind === 'miss') {
+        bp.frequency.setValueAtTime(740, now);
+        bp.frequency.exponentialRampToValueAtTime(290, now + 1.25);
+        bp.Q.value = 1.4;
+      } else {
+        bp.frequency.setValueAtTime(640, now);
+        bp.frequency.linearRampToValueAtTime(1380, now + 0.65);
+        bp.Q.value = 0.62;
+      }
+
+      const g = ctx.createGain();
+      const maxAmp = kind === 'goal' ? 0.32 : kind === 'save' ? 0.24 : 0.2;
+      const dur = kind === 'goal' ? 2.6 : 1.7;
+      g.gain.setValueAtTime(0.015, now);
+      g.gain.linearRampToValueAtTime(maxAmp, now + 0.18);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + dur + 0.05);
+    }
+
+    if (kind === 'tense') {
+      [0, 0.48, 0.96].forEach((offset) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(92, now + offset);
+        osc.frequency.exponentialRampToValueAtTime(40, now + offset + 0.14);
+        gain.gain.setValueAtTime(0.14, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.18);
+      });
+    }
+  }
+
+  public speakCommentary(
+    _text: string,
+    _lang: 'ar' | 'en',
+    mood: 'tense' | 'goal' | 'save' | 'miss' = 'tense'
+  ) {
+    if (this.muted) return;
+    // Voice TTS intentionally disabled to eliminate frame hitches; stadium crowd surge remains active
+    if (!this.commentaryEnabled) {
+      this.triggerStadiumCrowdReaction(mood);
+    }
+  }
+
+  public announceTaker(_takerName: string, _clubName: string, lang: 'ar' | 'en') {
+    this.speakCommentary('', lang, 'tense');
+  }
+
+  public announceGoal(_takerName: string, _clubName: string, lang: 'ar' | 'en') {
+    this.speakCommentary('', lang, 'goal');
+  }
+
+  public announceMiss(lang: 'ar' | 'en') {
+    this.speakCommentary('', lang, 'miss');
+  }
+
+  public announceSave(lang: 'ar' | 'en') {
+    this.speakCommentary('', lang, 'save');
   }
 }
 

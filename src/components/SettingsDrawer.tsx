@@ -1,13 +1,15 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Globe,
   Maximize2,
   MessageCircle,
   Music,
   Settings,
   ShieldCheck,
+  User,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -20,11 +22,16 @@ interface SettingsDrawerProps {
   lang: Language;
   muted: boolean;
   musicEnabled: boolean;
+  musicVolume: number;
+  registeredPlayerName: string;
   onClose: () => void;
   onToggleLanguage: () => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
+  onChangeMusicVolume: (volume: number) => void;
   onToggleFullscreen: () => void;
+  onUpdatePlayerName: (name: string) => void;
+  onOpenTutorial: () => void;
 }
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
@@ -32,12 +39,24 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   lang,
   muted,
   musicEnabled,
+  musicVolume,
+  registeredPlayerName,
   onClose,
   onToggleLanguage,
   onToggleMute,
   onToggleMusic,
+  onChangeMusicVolume,
   onToggleFullscreen,
+  onUpdatePlayerName,
+  onOpenTutorial,
 }) => {
+  const [nameInput, setNameInput] = useState(registeredPlayerName || 'النبراوي');
+  const [savedFlash, setSavedFlash] = useState(false);
+
+  useEffect(() => {
+    setNameInput(registeredPlayerName || 'النبراوي');
+  }, [registeredPlayerName]);
+
   if (!open) return null;
 
   const t = TEXT[lang];
@@ -51,7 +70,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           soundEngine.playClick();
           onClose();
         }}
-        className="flex-1 bg-black/70 backdrop-blur-sm"
+        className="flex-1 bg-black/75"
       />
 
       {/* Side Settings Drawer */}
@@ -150,27 +169,86 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </button>
           </div>
 
-          {/* Official Egypt Cheer Anthem Toggle */}
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playClick();
-              onToggleMusic();
-            }}
-            className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 text-xs font-extrabold transition ${
+          {/* Stadium Background Music Toggle & Volume Slider */}
+          <div
+            className={`rounded-xl border p-3 transition ${
               musicEnabled && !muted
-                ? 'border-[#d4af37]/60 bg-[#d4af37]/15 text-[#f3d26b]'
-                : 'border-white/15 bg-white/[0.03] text-slate-300 hover:bg-white/10'
+                ? 'border-[#d4af37]/60 bg-[#d4af37]/12'
+                : 'border-white/15 bg-white/[0.03]'
             }`}
           >
-            <span className="flex items-center gap-2">
-              <Music className="h-4 w-4" />
-              <span>{t.officialAnthemLabel}</span>
-            </span>
-            <span className="rounded bg-black/40 px-2 py-0.5 text-[10px]">
-              {musicEnabled ? t.anthemOn : t.anthemOff}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                onToggleMusic();
+              }}
+              className="flex min-h-[34px] w-full items-center justify-between text-xs font-extrabold"
+            >
+              <span
+                className={`flex items-center gap-2 ${
+                  musicEnabled && !muted ? 'text-[#f3d26b]' : 'text-slate-300'
+                }`}
+              >
+                <Music className="h-4 w-4" />
+                <span>{t.officialAnthemLabel}</span>
+              </span>
+              <span className="rounded bg-black/45 px-2 py-0.5 text-[10px] text-white">
+                {musicEnabled ? t.anthemOn : t.anthemOff}
+              </span>
+            </button>
+
+            <div className="mt-2.5 flex items-center gap-2.5">
+              <span className="text-[11px] font-bold text-slate-300 whitespace-nowrap">
+                {t.musicVolumeLabel}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={Math.round(musicVolume * 100)}
+                onChange={(e) => onChangeMusicVolume(Number(e.target.value) / 100)}
+                className="h-1.5 w-full cursor-pointer accent-[#d4af37]"
+              />
+              <span className="min-w-[34px] text-end font-mono text-[11px] font-extrabold text-[#f3d26b] tabular-nums">
+                {Math.round(musicVolume * 100)}%
+              </span>
+            </div>
+          </div>
+
+          {/* Registered Jersey Name */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              soundEngine.playClick();
+              onUpdatePlayerName(nameInput);
+              setSavedFlash(true);
+              window.setTimeout(() => setSavedFlash(false), 1600);
+            }}
+            className="rounded-xl border border-white/10 bg-white/[0.03] p-3"
+          >
+            <div className="mb-2 flex items-center gap-2 text-xs font-extrabold text-slate-200">
+              <User className="h-3.5 w-3.5 text-[#d4af37]" />
+              <span>{t.playerNameLabel}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={18}
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder={t.playerNamePlaceholder}
+                className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/45 px-2.5 py-2 text-xs font-extrabold text-white outline-none focus:border-[#d4af37]"
+              />
+              <button
+                type="submit"
+                className="shrink-0 rounded-lg bg-[#d4af37] px-3 py-2 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] transition"
+              >
+                {savedFlash ? '✓' : t.saveNameBtn}
+              </button>
+            </div>
+          </form>
 
           {/* Creator & Game Credits */}
           <div className="rounded-xl border border-[#d4af37]/30 bg-gradient-to-br from-[#d4af37]/10 to-transparent p-3.5">
@@ -189,6 +267,19 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Reopen Interactive How-To-Play Guide */}
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              onOpenTutorial();
+            }}
+            className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/45 bg-cyan-950/50 px-4 text-xs font-extrabold text-cyan-200 hover:bg-cyan-900/60 transition"
+          >
+            <BookOpen className="h-4 w-4 shrink-0 text-[#f3d26b]" />
+            <span>{t.tutorialBtnLabel}</span>
+          </button>
 
           {/* Developer Support (WhatsApp) */}
           <a

@@ -1,0 +1,2867 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { BallOption, DiveDirection, EgyptianClub } from '../types/game';
+import {
+  BALL_RADIUS,
+  GOAL_DEPTH,
+  GOAL_H,
+  GOAL_HALF_W,
+  PENALTY_Z,
+  PenaltyEngine,
+} from './engine';
+
+interface PlayerRig {
+  root: THREE.Group;
+  hips: THREE.Group;
+  torso: THREE.Group;
+  jerseyMat: THREE.MeshStandardMaterial;
+  sleeveMat: THREE.MeshStandardMaterial;
+  shortsMat: THREE.MeshStandardMaterial;
+  socksMat: THREE.MeshStandardMaterial;
+  accentMat: THREE.MeshStandardMaterial;
+  gloveMat: THREE.MeshStandardMaterial;
+  jerseyCtx: CanvasRenderingContext2D;
+  jerseyTex: THREE.CanvasTexture;
+  jerseyNameMesh: THREE.Mesh;
+  jerseyNameCtx: CanvasRenderingContext2D;
+  jerseyNameTex: THREE.CanvasTexture;
+  leftShoulder: THREE.Group;
+  leftElbow: THREE.Group;
+  rightShoulder: THREE.Group;
+  rightElbow: THREE.Group;
+  leftHip: THREE.Group;
+  leftKnee: THREE.Group;
+  rightHip: THREE.Group;
+  rightKnee: THREE.Group;
+  shadowDisc: THREE.Mesh;
+  lastBackName: string;
+  lastKitKey: string;
+}
+
+interface SharedRigGeos {
+  shadowDisc: THREE.CircleGeometry;
+  pelvis: THREE.CapsuleGeometry;
+  waistBlend: THREE.SphereGeometry;
+  chest: THREE.LatheGeometry;
+  collar: THREE.TorusGeometry;
+  namePlane: THREE.PlaneGeometry;
+  neck: THREE.CylinderGeometry;
+  head: THREE.SphereGeometry;
+  hairCap: THREE.SphereGeometry;
+  deltoid: THREE.SphereGeometry;
+  sleeve: THREE.CapsuleGeometry;
+  cuff: THREE.CylinderGeometry;
+  elbowCap: THREE.SphereGeometry;
+  forearm: THREE.CapsuleGeometry;
+  playerHand: THREE.SphereGeometry;
+  keeperGlove: THREE.CapsuleGeometry;
+  wristBand: THREE.CylinderGeometry;
+  captainBand: THREE.CylinderGeometry;
+  hipSphere: THREE.SphereGeometry;
+  thighShorts: THREE.CapsuleGeometry;
+  thighSkin: THREE.CapsuleGeometry;
+  kneeJoint: THREE.SphereGeometry;
+  calf: THREE.CapsuleGeometry;
+  sockBand: THREE.CylinderGeometry;
+  boot: THREE.CapsuleGeometry;
+  bootStripe: THREE.CapsuleGeometry;
+}
+
+export interface ProjectedLabel {
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
+const TRAIL_POOL_SIZE = 14;
+
+export class Stadium3DRenderer {
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private pmremGen: THREE.PMREMGenerator;
+  private envRT: THREE.WebGLRenderTarget;
+
+  private sharedSkinMat: THREE.MeshStandardMaterial;
+  private sharedHairMat: THREE.MeshStandardMaterial;
+  private sharedBootMat: THREE.MeshStandardMaterial;
+  private sharedRigGeos: SharedRigGeos;
+
+  private ballMesh: THREE.Mesh;
+  private ballShadow: THREE.Mesh;
+  private ballMat: THREE.MeshStandardMaterial;
+  private ballTrailMeshes: THREE.Mesh[] = [];
+  private lastBallSkinId = '';
+
+  private strikerRig: PlayerRig;
+  private keeperRig: PlayerRig;
+  private huddlePlayers: {
+    rig: PlayerRig;
+    isHome: boolean;
+    slotIdx: number;
+    baseX: number;
+    baseZ: number;
+    phase: number;
+  }[] = [];
+
+  private jGroup!: THREE.Group;
+  private jCanvas!: HTMLCanvasElement;
+  private jCtx!: CanvasRenderingContext2D;
+  private jTex!: THREE.CanvasTexture;
+  private lastJumbotronKey = '';
+
+  private backNetGeo!: THREE.BufferGeometry;
+  private roofNetGeo!: THREE.BufferGeometry;
+  private leftSideNetGeo!: THREE.BufferGeometry;
+  private rightSideNetGeo!: THREE.BufferGeometry;
+  private crowdMesh: THREE.InstancedMesh;
+  private crowdBaseMatrices: { x: number; y: number; z: number; phase: number; scaleY: number }[] = [];
+  private crowdFrameTick = 0;
+  private handFlagInst: THREE.InstancedMesh | null = null;
+  private handFlagBase: { x: number; y: number; z: number; baseRotY: number; phase: number }[] = [];
+  private flags: { mesh: THREE.Mesh; baseRotY: number; phase: number; swayAmp: number }[] = [];
+  private flashSprites: THREE.Mesh[] = [];
+  private particleMeshes: THREE.Mesh[] = [];
+
+  private aimBeamMesh: THREE.Mesh;
+  private aimReticleGroup: THREE.Group;
+  private aimRingMat: THREE.MeshBasicMaterial;
+  private aimDiscMat: THREE.MeshBasicMaterial;
+  private diveZoneMeshes: Map<
+    DiveDirection,
+    { group: THREE.Group; fillMat: THREE.MeshBasicMaterial; edgeMat: THREE.LineBasicMaterial }
+  > = new Map();
+  private diveZoneLight!: THREE.PointLight;
+  private hemiLight!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private rimLight!: THREE.DirectionalLight;
+  private ledMat!: THREE.MeshStandardMaterial;
+  private introAccentColor = new THREE.Color();
+  private curtainMesh: THREE.Mesh;
+
+  // Smooth camera damping state
+  private camPosSmooth = new THREE.Vector3();
+  private camLookSmooth = new THREE.Vector3();
+  private camInitialized = false;
+  private lastRenderTime = performance.now();
+
+  // Reusable math objects (Zero-GC per frame)
+  private tempObj = new THREE.Object3D();
+  private tempVec = new THREE.Vector3();
+  private aimStartVec = new THREE.Vector3();
+  private aimEndVec = new THREE.Vector3();
+  private aimDirVec = new THREE.Vector3();
+  private aimMidVec = new THREE.Vector3();
+  private upAxisVec = new THREE.Vector3(0, 1, 0);
+
+  private isSoftwareGl = false;
+  private disposed = false;
+  private onContextLostBound: (e: Event) => void;
+  private onContextRestoredBound: () => void;
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+
+    // Probe WebGL2 software fallback cleanly
+    const probeCanvas = document.createElement('canvas');
+    const probeGl = probeCanvas.getContext('webgl2');
+    const dbg = probeGl?.getExtension('WEBGL_debug_renderer_info');
+    const rendererStr =
+      dbg && probeGl ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+    this.isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(
+      rendererStr
+    );
+    probeGl?.getExtension('WEBGL_lose_context')?.loseContext();
+
+    const isTouchMobile =
+      typeof navigator !== 'undefined' &&
+      navigator.maxTouchPoints > 0 &&
+      window.innerWidth < 1100;
+
+    const w = Math.max(1, container.clientWidth || window.innerWidth);
+    const h = Math.max(1, container.clientHeight || window.innerHeight);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl && !isTouchMobile,
+      powerPreference: 'high-performance',
+      alpha: false,
+    });
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl
+        ? 1
+        : isTouchMobile
+        ? Math.min(window.devicePixelRatio || 1, 1.25)
+        : Math.min(window.devicePixelRatio || 1, 1.5)
+    );
+    this.renderer.setSize(w, h);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.88;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !isTouchMobile;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.onContextLostBound = (e: Event) => e.preventDefault();
+    this.onContextRestoredBound = () => this.resize();
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#01040c');
+    this.scene.fog = new THREE.FogExp2('#020714', 0.0072);
+
+    // Balanced 45-degree 2.5D broadcast FOV so goal, penalty box & striker read crisply
+    this.camera = new THREE.PerspectiveCamera(45, w / h, 0.2, 180);
+
+    // Procedural IBL studio reflection map (baked once)
+    this.pmremGen = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = this.pmremGen.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+
+    this.sharedSkinMat = new THREE.MeshStandardMaterial({
+      color: '#b87d56',
+      roughness: 0.6,
+      metalness: 0.04,
+    });
+    this.sharedHairMat = new THREE.MeshStandardMaterial({
+      color: '#15151a',
+      roughness: 0.82,
+    });
+    this.sharedBootMat = new THREE.MeshStandardMaterial({
+      color: '#0f172a',
+      roughness: 0.34,
+      metalness: 0.22,
+    });
+    this.sharedRigGeos = this.createSharedRigGeos();
+
+    this.setupLightingAndSky();
+    this.buildPitch();
+    this.buildStadiumBowlAndBoards();
+    this.buildGoalAndNet();
+    this.crowdMesh = this.buildCrowdInstances();
+    this.buildEgyptianFlagsAndCornerFlags();
+
+    // High-contrast match soccer ball (StandardMaterial for mobile FPS stability)
+    const ballGeo = new THREE.SphereGeometry(BALL_RADIUS, 20, 18);
+    this.ballMat = new THREE.MeshStandardMaterial({
+      roughness: 0.26,
+      metalness: 0.08,
+    });
+    this.ballMesh = new THREE.Mesh(ballGeo, this.ballMat);
+    this.ballMesh.castShadow = true;
+    this.scene.add(this.ballMesh);
+
+    this.ballShadow = new THREE.Mesh(
+      new THREE.CircleGeometry(BALL_RADIUS * 1.55, 16),
+      new THREE.MeshBasicMaterial({
+        color: '#000000',
+        transparent: true,
+        opacity: 0.46,
+        depthWrite: false,
+      })
+    );
+    this.ballShadow.rotation.x = -Math.PI / 2;
+    this.ballShadow.position.y = 0.014;
+    this.scene.add(this.ballShadow);
+
+    // Pre-allocated Glowing Shot Tracer Trail Pool
+    const trailGeo = new THREE.SphereGeometry(BALL_RADIUS * 0.9, 8, 8);
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+      const tm = new THREE.Mesh(
+        trailGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#38bdf8',
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      tm.visible = false;
+      this.scene.add(tm);
+      this.ballTrailMeshes.push(tm);
+    }
+
+    // Striker & Goalkeeper articulated rigs (with shadows)
+    this.strikerRig = this.createPlayerRig(false, true);
+    this.scene.add(this.strikerRig.root);
+
+    this.keeperRig = this.createPlayerRig(true, true);
+    this.scene.add(this.keeperRig.root);
+
+    // 8 Waiting Squad Players (4 Home left-midfield + 4 Rival spaced noticeably farther right & back)
+    const homeCoords: [number, number][] = [
+      [-7.4, 21.6],
+      [-6.55, 21.6],
+      [-5.7, 21.6],
+      [-4.85, 21.6],
+    ];
+    const awayCoords: [number, number][] = [
+      [4.85, 22.8],
+      [5.7, 22.8],
+      [6.55, 22.8],
+      [7.4, 22.8],
+    ];
+
+    // Zero players behind goal / goalkeeper — all squad players stay strictly in midfield until corner-flag celebration!
+    for (let i = 0; i < 8; i++) {
+      const isHome = i < 4;
+      const slotIdx = i % 4;
+      const [baseX, baseZ] = isHome ? homeCoords[slotIdx] : awayCoords[slotIdx];
+      const rig = this.createPlayerRig(false, false);
+      rig.root.position.set(baseX, 0, baseZ);
+      rig.root.rotation.y = 0;
+      this.scene.add(rig.root);
+      this.huddlePlayers.push({
+        rig,
+        isHome,
+        slotIdx,
+        baseX,
+        baseZ,
+        phase: i * 0.72 + Math.random() * 0.3,
+      });
+    }
+
+    // Glowing cyan aim beam + target ring (prominent over-the-shoulder trajectory)
+    this.aimBeamMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.068, 0.3, 1, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: '#22d3ee',
+        transparent: true,
+        opacity: 0.56,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    this.aimBeamMesh.visible = false;
+    this.scene.add(this.aimBeamMesh);
+
+    this.aimReticleGroup = new THREE.Group();
+    this.aimRingMat = new THREE.MeshBasicMaterial({
+      color: '#22d3ee',
+      transparent: true,
+      opacity: 0.96,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.aimDiscMat = new THREE.MeshBasicMaterial({
+      color: '#22d3ee',
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.29, 0.39, 32), this.aimRingMat);
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.16, 24), this.aimRingMat);
+    const centerDot = new THREE.Mesh(new THREE.CircleGeometry(0.055, 16), this.aimRingMat);
+    const fillDisc = new THREE.Mesh(new THREE.CircleGeometry(0.29, 28), this.aimDiscMat);
+    this.aimReticleGroup.add(fillDisc, outerRing, innerRing, centerDot);
+
+    const tickGeo = new THREE.PlaneGeometry(0.06, 0.22);
+    const tickCoords: [number, number, number][] = [
+      [0, 0.44, 0],
+      [0, -0.44, 0],
+      [-0.44, 0, Math.PI / 2],
+      [0.44, 0, Math.PI / 2],
+    ];
+    for (const [tx, ty, rz] of tickCoords) {
+      const tick = new THREE.Mesh(tickGeo, this.aimRingMat);
+      tick.position.set(tx, ty, 0.01);
+      tick.rotation.z = rz;
+      this.aimReticleGroup.add(tick);
+    }
+
+    this.aimReticleGroup.renderOrder = 25;
+    this.aimReticleGroup.visible = false;
+    this.scene.add(this.aimReticleGroup);
+
+    // Pooled crowd flash sparks & particles
+    for (let i = 0; i < 18; i++) {
+      const f = new THREE.Mesh(
+        new THREE.SphereGeometry(0.2, 6, 6),
+        new THREE.MeshBasicMaterial({
+          color: '#ffffff',
+          transparent: true,
+          opacity: 0,
+        })
+      );
+      f.visible = false;
+      this.scene.add(f);
+      this.flashSprites.push(f);
+    }
+
+    for (let i = 0; i < 36; i++) {
+      const p = new THREE.Mesh(
+        new THREE.BoxGeometry(0.095, 0.095, 0.03),
+        new THREE.MeshBasicMaterial({ color: '#f4ce65' })
+      );
+      p.visible = false;
+      this.scene.add(p);
+      this.particleMeshes.push(p);
+    }
+
+    // Fade curtain quad attached in front of camera
+    this.curtainMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(4, 4),
+      new THREE.MeshBasicMaterial({
+        color: '#05070a',
+        transparent: true,
+        opacity: 0,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    this.curtainMesh.renderOrder = 999;
+    this.camera.add(this.curtainMesh);
+    this.curtainMesh.position.z = -0.5;
+    this.scene.add(this.camera);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+  }
+
+  private setupLightingAndSky() {
+    // Deep International Night Sky Dome + Faint Starlight
+    const skyCanvas = document.createElement('canvas');
+    skyCanvas.width = 4;
+    skyCanvas.height = 256;
+    const sctx = skyCanvas.getContext('2d')!;
+    const grad = sctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0.0, '#010308');
+    grad.addColorStop(0.45, '#040b18');
+    grad.addColorStop(0.78, '#09182e');
+    grad.addColorStop(1.0, '#030812');
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, 4, 256);
+    const skyTex = new THREE.CanvasTexture(skyCanvas);
+    skyTex.colorSpace = THREE.SRGBColorSpace;
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(105, 24, 16),
+      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
+    );
+    this.scene.add(skyDome);
+
+    // Subtle Night Stars high in the stadium sky
+    const starPositions = new Float32Array(180 * 3);
+    for (let i = 0; i < 180; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI * 0.36;
+      const r = 92;
+      starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      starPositions[i * 3 + 1] = Math.abs(r * Math.cos(phi)) + 12;
+      starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    const stars = new THREE.Points(
+      starGeo,
+      new THREE.PointsMaterial({ color: '#dbeafe', size: 0.42, transparent: true, opacity: 0.72, fog: false })
+    );
+    this.scene.add(stars);
+
+    // Moody International Night Floodlight Rig (clear night atmosphere & sharp contrast)
+    this.hemiLight = new THREE.HemisphereLight('#3b6cb7', '#07160c', 0.54);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight('#dcebff', 1.58);
+    this.keyLight.position.set(14, 25, 18);
+    this.keyLight.castShadow = this.renderer.shadowMap.enabled;
+    this.keyLight.shadow.mapSize.set(512, 512);
+    this.keyLight.shadow.camera.near = 2;
+    this.keyLight.shadow.camera.far = 65;
+    this.keyLight.shadow.camera.left = -18;
+    this.keyLight.shadow.camera.right = 18;
+    this.keyLight.shadow.camera.top = 20;
+    this.keyLight.shadow.camera.bottom = -14;
+    this.keyLight.shadow.bias = -0.0006;
+    this.keyLight.shadow.normalBias = 0.025;
+    this.scene.add(this.keyLight);
+
+    this.rimLight = new THREE.DirectionalLight('#38bdf8', 0.78);
+    this.rimLight.position.set(-12, 13, -18);
+    this.scene.add(this.rimLight);
+
+    // 4 Corner Floodlight Towers + Night Stadium Light Beams
+    const towerPositions: [number, number][] = [
+      [-23.5, -16],
+      [23.5, -16],
+      [-24.5, 34],
+      [24.5, 34],
+    ];
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: '#1e293b',
+      metalness: 0.72,
+      roughness: 0.34,
+    });
+    const headMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      emissive: '#e0f2fe',
+      emissiveIntensity: 3.4,
+    });
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: '#dbeafe',
+      transparent: true,
+      opacity: 0.068,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    const targetCenter = new THREE.Vector3(0, 0, 7);
+    for (const [tx, tz] of towerPositions) {
+      const pole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.26, 0.44, 19.5, 10),
+        poleMat
+      );
+      pole.position.set(tx, 9.75, tz);
+      this.scene.add(pole);
+
+      const bank = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.3, 0.45), headMat);
+      bank.position.set(tx, 19.5, tz);
+      bank.lookAt(targetCenter);
+      this.scene.add(bank);
+
+      // Night floodlight beam cone
+      const bankPos = new THREE.Vector3(tx, 19.4, tz);
+      const dir = new THREE.Vector3().subVectors(targetCenter, bankPos);
+      const beamLen = 22;
+      const beam = new THREE.Mesh(
+        new THREE.ConeGeometry(5.5, beamLen, 16, 1, true),
+        beamMat
+      );
+      beam.position.copy(bankPos).addScaledVector(dir.normalize(), beamLen * 0.46);
+      beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().negate());
+      this.scene.add(beam);
+    }
+  }
+
+  private buildPitch() {
+    const texSize = 1024;
+    const canvas = document.createElement('canvas');
+    canvas.width = texSize;
+    canvas.height = texSize;
+    const ctx = canvas.getContext('2d')!;
+
+    // Pitch world bounds: x in [-23..+23] (46m wide), z in [-5..+39] (44m long)
+    const worldW = 46;
+    const worldL = 44;
+    const toPxX = (x: number) => ((x + worldW / 2) / worldW) * texSize;
+    const toPxZ = (z: number) => ((z + 5) / worldL) * texSize;
+
+    // Alternating lush mowed grass stripes
+    const stripes = 18;
+    const stripeH = texSize / stripes;
+    for (let i = 0; i < stripes; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#19692d' : '#217d37';
+      ctx.fillRect(0, i * stripeH, texSize, stripeH + 1);
+    }
+
+    // Subtle organic grass blades & light mowing sheen (kept lean for fast startup)
+    ctx.fillStyle = 'rgba(255,255,255,0.024)';
+    for (let i = 0; i < 2400; i++) {
+      ctx.fillRect(Math.random() * texSize, Math.random() * texSize, 2, 4);
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.03)';
+    for (let i = 0; i < 1400; i++) {
+      ctx.fillRect(Math.random() * texSize, Math.random() * texSize, 2, 4);
+    }
+
+    // Realistic slightly worn turf around GK goalmouth & penalty spot
+    const wearGrad = ctx.createRadialGradient(
+      toPxX(0),
+      toPxZ(1.1),
+      8,
+      toPxX(0),
+      toPxZ(1.1),
+      ((3.6) / worldW) * texSize
+    );
+    wearGrad.addColorStop(0, 'rgba(95, 76, 40, 0.24)');
+    wearGrad.addColorStop(1, 'rgba(95, 76, 40, 0)');
+    ctx.fillStyle = wearGrad;
+    ctx.fillRect(toPxX(-5), toPxZ(-0.5), toPxX(5) - toPxX(-5), toPxZ(4) - toPxZ(-0.5));
+
+    // Crisp White Chalk Pitch Lines
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.94)';
+    ctx.lineWidth = 7;
+
+    // Goal line (z = 0) & touchlines (x = ±16.5) extending through midfield (z = 35)
+    ctx.beginPath();
+    ctx.moveTo(toPxX(-16.5), toPxZ(0));
+    ctx.lineTo(toPxX(16.5), toPxZ(0));
+    ctx.lineTo(toPxX(16.5), toPxZ(35));
+    ctx.moveTo(toPxX(-16.5), toPxZ(0));
+    ctx.lineTo(toPxX(-16.5), toPxZ(35));
+    ctx.stroke();
+
+    // Corner quadrant arcs
+    const cornerR = (1.1 / worldW) * texSize;
+    ctx.beginPath();
+    ctx.arc(toPxX(-16.5), toPxZ(0), cornerR, 0, Math.PI * 0.5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(toPxX(16.5), toPxZ(0), cornerR, Math.PI * 0.5, Math.PI);
+    ctx.stroke();
+
+    // 6-yard goal box (0 .. 4.2m)
+    ctx.strokeRect(
+      toPxX(-5.2),
+      toPxZ(0),
+      toPxX(5.2) - toPxX(-5.2),
+      toPxZ(4.2) - toPxZ(0)
+    );
+
+    // 18-yard penalty area (0 .. 12.6m) — surrounds PENALTY_Z = 8.6 & striker stance cleanly!
+    ctx.strokeRect(
+      toPxX(-11.8),
+      toPxZ(0),
+      toPxX(11.8) - toPxX(-11.8),
+      toPxZ(12.6) - toPxZ(0)
+    );
+
+    // Realistic Penalty spot (z = PENALTY_Z = 8.6, ~38cm scale)
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(toPxX(0), toPxZ(PENALTY_Z), 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Penalty D-arc connecting cleanly to the 12.6m penalty box line
+    ctx.beginPath();
+    const arcRadiusPx = (5.0 / worldL) * texSize;
+    ctx.arc(toPxX(0), toPxZ(PENALTY_Z), arcRadiusPx, 0.295 * Math.PI, 0.705 * Math.PI);
+    ctx.stroke();
+
+    // Midfield line & Center Circle pushed far back at z = 26.5!
+    const midfieldZ = 26.5;
+    ctx.beginPath();
+    ctx.moveTo(toPxX(-16.5), toPxZ(midfieldZ));
+    ctx.lineTo(toPxX(16.5), toPxZ(midfieldZ));
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(toPxX(0), toPxZ(midfieldZ), (5.0 / worldW) * texSize, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(toPxX(0), toPxZ(midfieldZ), 5.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const pitchTex = new THREE.CanvasTexture(canvas);
+    pitchTex.colorSpace = THREE.SRGBColorSpace;
+    pitchTex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+
+    const pitchMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(worldW, worldL),
+      new THREE.MeshStandardMaterial({
+        map: pitchTex,
+        roughness: 0.86,
+        metalness: 0.02,
+      })
+    );
+    pitchMesh.rotation.x = -Math.PI / 2;
+    pitchMesh.position.set(0, 0, 17);
+    pitchMesh.receiveShadow = true;
+    this.scene.add(pitchMesh);
+
+    // Dark Emerald Stadium Apron / Track Perimeter
+    const apron = new THREE.Mesh(
+      new THREE.PlaneGeometry(130, 130),
+      new THREE.MeshStandardMaterial({ color: '#08140f', roughness: 0.94 })
+    );
+    apron.rotation.x = -Math.PI / 2;
+    apron.position.y = -0.025;
+    apron.receiveShadow = true;
+    this.scene.add(apron);
+  }
+
+  private buildStadiumBowlAndBoards() {
+    // Glowing Perimeter LED Boards behind goal & sidelines
+    const ledCanvas = document.createElement('canvas');
+    ledCanvas.width = 1024;
+    ledCanvas.height = 96;
+    const lctx = ledCanvas.getContext('2d')!;
+    const bgGrad = lctx.createLinearGradient(0, 0, 1024, 0);
+    bgGrad.addColorStop(0, '#071436');
+    bgGrad.addColorStop(0.28, '#1d4ed8');
+    bgGrad.addColorStop(0.5, '#0f275c');
+    bgGrad.addColorStop(0.72, '#1d4ed8');
+    bgGrad.addColorStop(1, '#071436');
+    lctx.fillStyle = bgGrad;
+    lctx.fillRect(0, 0, 1024, 96);
+
+    lctx.strokeStyle = '#d4af37';
+    lctx.lineWidth = 4;
+    lctx.strokeRect(2, 2, 1020, 92);
+
+    lctx.fillStyle = '#f8fafc';
+    lctx.font = '900 38px sans-serif';
+    lctx.textAlign = 'center';
+    lctx.textBaseline = 'middle';
+    lctx.fillText('E-FOOTBALL · EGYPTIAN LEAGUE 2026/2027 · النبراوي', 512, 48);
+
+    const ledTex = new THREE.CanvasTexture(ledCanvas);
+    ledTex.colorSpace = THREE.SRGBColorSpace;
+    ledTex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    this.ledMat = new THREE.MeshStandardMaterial({
+      map: ledTex,
+      emissive: '#3b82f6',
+      emissiveMap: ledTex,
+      emissiveIntensity: 0.92,
+      roughness: 0.3,
+    });
+
+    const backBoard = new THREE.Mesh(new THREE.BoxGeometry(31, 1.1, 0.28), this.ledMat);
+    backBoard.position.set(0, 0.56, -4.8);
+    this.scene.add(backBoard);
+
+    for (const side of [-1, 1]) {
+      const sideBoard = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.1, 40), this.ledMat);
+      sideBoard.position.set(side * 18.0, 0.56, 15);
+      this.scene.add(sideBoard);
+    }
+
+    // Concrete Stadium Tiers (Back & Both Sides — taller double-tier feel)
+    const concreteMat = new THREE.MeshStandardMaterial({
+      color: '#141c2b',
+      roughness: 0.85,
+      metalness: 0.12,
+    });
+    for (let tier = 0; tier < 8; tier++) {
+      const riser = new THREE.Mesh(
+        new THREE.BoxGeometry(46, 0.85, 1.45),
+        concreteMat
+      );
+      riser.position.set(0, 1.0 + tier * 0.84, -6.3 - tier * 1.25);
+      riser.receiveShadow = true;
+      this.scene.add(riser);
+    }
+
+    for (const side of [-1, 1]) {
+      for (let tier = 0; tier < 6; tier++) {
+        const sideRiser = new THREE.Mesh(
+          new THREE.BoxGeometry(1.35, 0.82, 46),
+          concreteMat
+        );
+        sideRiser.position.set(side * (19.6 + tier * 1.22), 1.0 + tier * 0.8, 13);
+        this.scene.add(sideRiser);
+      }
+    }
+
+    // Stadium Roof Canopy Overhang + Side Wings
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: '#0b1220',
+      metalness: 0.45,
+      roughness: 0.55,
+    });
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(50, 0.65, 9), roofMat);
+    roof.position.set(0, 11.2, -14.2);
+    roof.rotation.x = 0.15;
+    this.scene.add(roof);
+
+    // Animated Outside-Stadium Jumbotron Display Screen above back stand
+    this.jCanvas = document.createElement('canvas');
+    this.jCanvas.width = 768;
+    this.jCanvas.height = 240;
+    this.jCtx = this.jCanvas.getContext('2d')!;
+    this.jTex = new THREE.CanvasTexture(this.jCanvas);
+    this.jTex.colorSpace = THREE.SRGBColorSpace;
+
+    this.jGroup = new THREE.Group();
+    this.jGroup.position.set(0, 10.6, -12.6);
+
+    const jFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(10.8, 3.4, 0.45),
+      new THREE.MeshStandardMaterial({ color: '#111827', metalness: 0.65, roughness: 0.35 })
+    );
+    const jScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(10.3, 3.05),
+      new THREE.MeshBasicMaterial({ map: this.jTex })
+    );
+    jScreen.position.z = 0.24;
+    this.jGroup.add(jFrame, jScreen);
+    this.scene.add(this.jGroup);
+  }
+
+  private updateJumbotronTexture(
+    playerClub: EgyptianClub,
+    opponentClub: EgyptianClub,
+    registeredPlayerName: string
+  ) {
+    const key = `${playerClub.id}_${opponentClub.id}_${registeredPlayerName}`;
+    if (this.lastJumbotronKey === key) return;
+    this.lastJumbotronKey = key;
+
+    const ctx = this.jCtx;
+    const W = 768;
+    const H = 240;
+    ctx.fillStyle = '#060a14';
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle team-colored corner glows
+    const gLeft = ctx.createLinearGradient(0, 0, W * 0.45, 0);
+    gLeft.addColorStop(0, `${playerClub.primary}55`);
+    gLeft.addColorStop(1, 'rgba(6,10,20,0)');
+    ctx.fillStyle = gLeft;
+    ctx.fillRect(0, 0, W * 0.45, H);
+
+    const gRight = ctx.createLinearGradient(W, 0, W * 0.55, 0);
+    gRight.addColorStop(0, `${opponentClub.primary}55`);
+    gRight.addColorStop(1, 'rgba(6,10,20,0)');
+    ctx.fillStyle = gRight;
+    ctx.fillRect(W * 0.55, 0, W * 0.45, H);
+
+    ctx.strokeStyle = '#d4af37';
+    ctx.lineWidth = 7;
+    ctx.strokeRect(5, 5, W - 10, H - 10);
+
+    // Header badge
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '800 20px "Cairo", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('الدوري المصري الممتاز 2026 / 2027 · MATCHDAY', W / 2, 36);
+
+    // Big Club A VS Club B matchup banner
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 38px "Cairo", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(playerClub.nameAr, W / 2 - 46, 98);
+
+    ctx.fillStyle = '#f3d26b';
+    ctx.font = '900 34px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('VS', W / 2, 98);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 38px "Cairo", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(opponentClub.nameAr, W / 2 + 46, 98);
+
+    // Club color bars under names
+    ctx.fillStyle = playerClub.primary;
+    ctx.fillRect(58, 114, W / 2 - 115, 7);
+    ctx.fillStyle = opponentClub.primary;
+    ctx.fillRect(W / 2 + 57, 114, W / 2 - 115, 7);
+
+    // Scrolling/rotating squad lineup ticker
+    const homeNames = [
+      ...playerClub.stars.map((s) => s.nameAr),
+      registeredPlayerName,
+    ].join('  ·  ');
+    const awayNames = opponentClub.stars.map((s) => s.nameAr).join('  ·  ');
+    const tickerStr = `تشكيلة ${playerClub.shortAr}: ${homeNames}   ★   تشكيلة ${opponentClub.shortAr}: ${awayNames}`;
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(14, 152, W - 28, 62);
+    ctx.strokeStyle = 'rgba(212, 175, 55, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(14, 152, W - 28, 62);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(18, 154, W - 36, 58);
+    ctx.clip();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '800 22px "Cairo", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(tickerStr, W / 2, 192);
+    ctx.restore();
+
+    this.jTex.needsUpdate = true;
+  }
+
+  private buildCrowdInstances(): THREE.InstancedMesh {
+    const geo = new THREE.CapsuleGeometry(0.19, 0.36, 3, 6);
+    const mat = new THREE.MeshStandardMaterial({
+      roughness: 0.78,
+      metalness: 0.04,
+    });
+
+    const positions: {
+      x: number;
+      y: number;
+      z: number;
+      phase: number;
+      scaleY: number;
+      color: string;
+    }[] = [];
+    const palette = ['#f8fafc', '#d4af37', '#ef4444', '#22c55e', '#38bdf8', '#94a3b8', '#f59e0b'];
+
+    // Back grandstands (6 dense rows)
+    for (let row = 0; row < 6; row++) {
+      const y = 1.65 + row * 0.92;
+      const z = -6.4 - row * 1.45;
+      const cols = 58;
+      for (let i = 0; i < cols; i++) {
+        const x = -21.5 + (i / (cols - 1)) * 43 + (Math.random() - 0.5) * 0.25;
+        positions.push({
+          x,
+          y,
+          z,
+          phase: Math.random() * Math.PI * 2,
+          scaleY: 0.9 + Math.random() * 0.22,
+          color: palette[Math.floor(Math.random() * palette.length)],
+        });
+      }
+    }
+
+    // Left and right sideline grandstands (4 rows)
+    for (const side of [-1, 1]) {
+      for (let row = 0; row < 4; row++) {
+        const y = 1.65 + row * 0.88;
+        const x = side * (19.6 + row * 1.4);
+        for (let i = 0; i < 24; i++) {
+          const z = -6.0 + i * 1.68;
+          positions.push({
+            x,
+            y,
+            z,
+            phase: Math.random() * Math.PI * 2,
+            scaleY: 0.9 + Math.random() * 0.22,
+            color: palette[Math.floor(Math.random() * palette.length)],
+          });
+        }
+      }
+    }
+
+    const inst = new THREE.InstancedMesh(geo, mat, positions.length);
+    inst.frustumCulled = false;
+    const color = new THREE.Color();
+    positions.forEach((p, idx) => {
+      this.tempObj.position.set(p.x, p.y, p.z);
+      this.tempObj.rotation.set(0, 0, 0);
+      this.tempObj.scale.set(1, p.scaleY, 1);
+      this.tempObj.updateMatrix();
+      inst.setMatrixAt(idx, this.tempObj.matrix);
+      inst.setColorAt(idx, color.set(p.color));
+      this.crowdBaseMatrices.push({
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        phase: p.phase,
+        scaleY: p.scaleY,
+      });
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.computeBoundingSphere();
+    this.scene.add(inst);
+    return inst;
+  }
+
+  private buildEgyptianFlagsAndCornerFlags() {
+    const fCanvas = document.createElement('canvas');
+    fCanvas.width = 192;
+    fCanvas.height = 128;
+    const fctx = fCanvas.getContext('2d')!;
+    fctx.fillStyle = '#ce1126';
+    fctx.fillRect(0, 0, 192, 42);
+    fctx.fillStyle = '#ffffff';
+    fctx.fillRect(0, 42, 192, 44);
+    fctx.fillStyle = '#111111';
+    fctx.fillRect(0, 86, 192, 42);
+    fctx.fillStyle = '#c09300';
+    fctx.beginPath();
+    fctx.arc(96, 64, 12, 0, Math.PI * 2);
+    fctx.fill();
+
+    const flagTex = new THREE.CanvasTexture(fCanvas);
+    flagTex.colorSpace = THREE.SRGBColorSpace;
+    const flagMat = new THREE.MeshStandardMaterial({
+      map: flagTex,
+      side: THREE.DoubleSide,
+      roughness: 0.65,
+    });
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.55 });
+
+    const coords: [number, number, number][] = [
+      [-16, 4.6, -9.4],
+      [-11, 5.2, -10.4],
+      [-5.5, 5.4, -10.8],
+      [0, 6.2, -11.6],
+      [5.5, 5.4, -10.8],
+      [11, 5.2, -10.4],
+      [16, 4.6, -9.4],
+      [-21.2, 4.4, 2],
+      [-21.8, 4.8, 12],
+      [21.2, 4.4, 3],
+      [21.8, 4.8, 13],
+      [21.8, 4.8, 23],
+    ];
+
+    const heroPoleGeo = new THREE.CylinderGeometry(0.04, 0.04, 2.5, 6);
+    const heroClothGeo = new THREE.PlaneGeometry(1.85, 1.16, 4, 2);
+    coords.forEach(([x, y, z], idx) => {
+      const pole = new THREE.Mesh(heroPoleGeo, poleMat);
+      pole.position.set(x, y, z);
+      this.scene.add(pole);
+
+      const cloth = new THREE.Mesh(heroClothGeo, flagMat);
+      cloth.position.set(x + 0.9, y + 0.72, z);
+      this.scene.add(cloth);
+      this.flags.push({ mesh: cloth, baseRotY: idx * 0.35, phase: idx * 0.85, swayAmp: 0.45 });
+    });
+
+    // Batched InstancedMesh Handheld Egyptian Flags Waving in the Crowd (2 draw calls total!)
+    const stickPositions: { x: number; y: number; z: number; rotZ: number }[] = [];
+    for (let i = 0; i < 40; i++) {
+      const row = i % 6;
+      const fx = -19.5 + (i / 39) * 39 + Math.sin(i * 1.9) * 0.4;
+      const fy = 2.0 + row * 0.9;
+      const fz = -6.1 - row * 1.4;
+      stickPositions.push({ x: fx, y: fy, z: fz, rotZ: Math.sin(i) * 0.14 });
+      this.handFlagBase.push({
+        x: fx + 0.42,
+        y: fy + 0.92,
+        z: fz,
+        baseRotY: (i % 3) * 0.25 - 0.25,
+        phase: i * 0.55,
+      });
+    }
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 8; i++) {
+        const row = i % 4;
+        const fx = side * (19.6 + row * 1.4);
+        const fy = 2.0 + row * 0.88;
+        const fz = -2 + i * 3.8;
+        stickPositions.push({ x: fx, y: fy, z: fz, rotZ: 0 });
+        this.handFlagBase.push({
+          x: fx,
+          y: fy + 0.92,
+          z: fz + 0.42,
+          baseRotY: side * 1.15,
+          phase: i * 0.72 + side,
+        });
+      }
+    }
+
+    const handheldStickGeo = new THREE.CylinderGeometry(0.018, 0.022, 1.35, 5);
+    const stickInst = new THREE.InstancedMesh(handheldStickGeo, poleMat, stickPositions.length);
+    stickPositions.forEach((sp, idx) => {
+      this.tempObj.position.set(sp.x, sp.y + 0.45, sp.z);
+      this.tempObj.rotation.set(0, 0, sp.rotZ);
+      this.tempObj.scale.set(1, 1, 1);
+      this.tempObj.updateMatrix();
+      stickInst.setMatrixAt(idx, this.tempObj.matrix);
+    });
+    stickInst.instanceMatrix.needsUpdate = true;
+    this.scene.add(stickInst);
+
+    const handheldClothGeo = new THREE.PlaneGeometry(0.95, 0.62, 2, 1);
+    const clothInst = new THREE.InstancedMesh(handheldClothGeo, flagMat, this.handFlagBase.length);
+    clothInst.frustumCulled = false;
+    this.handFlagBase.forEach((fp, idx) => {
+      this.tempObj.position.set(fp.x, fp.y, fp.z);
+      this.tempObj.rotation.set(0, fp.baseRotY, 0);
+      this.tempObj.scale.set(1, 1, 1);
+      this.tempObj.updateMatrix();
+      clothInst.setMatrixAt(idx, this.tempObj.matrix);
+    });
+    clothInst.instanceMatrix.needsUpdate = true;
+    this.scene.add(clothInst);
+    this.handFlagInst = clothInst;
+
+    // Pitch Corner Flags at (-16.5, 0, 0) & (+16.5, 0, 0)
+    const cornerPoleMat = new THREE.MeshStandardMaterial({
+      color: '#facc15',
+      roughness: 0.3,
+      metalness: 0.2,
+    });
+    const cornerClothMat = new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      side: THREE.DoubleSide,
+      roughness: 0.6,
+    });
+    for (const side of [-1, 1]) {
+      const cx = side * 16.5;
+      const pole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.025, 0.028, 1.35, 6),
+        cornerPoleMat
+      );
+      pole.position.set(cx, 0.675, 0);
+      this.scene.add(pole);
+
+      const pennant = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.42, 0.28, 2, 1),
+        cornerClothMat
+      );
+      pennant.position.set(cx + (side < 0 ? 0.21 : -0.21), 1.2, 0);
+      this.scene.add(pennant);
+      this.flags.push({
+        mesh: pennant,
+        baseRotY: side < 0 ? 0.2 : -0.2,
+        phase: side * 1.4,
+        swayAmp: 0.24,
+      });
+    }
+  }
+
+  private buildGoalAndNet(): void {
+    const postMat = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      roughness: 0.2,
+      metalness: 0.28,
+    });
+
+    const postR = 0.068;
+    const leftPost = new THREE.Mesh(
+      new THREE.CylinderGeometry(postR, postR, GOAL_H, 16),
+      postMat
+    );
+    leftPost.position.set(-GOAL_HALF_W, GOAL_H / 2, 0);
+    leftPost.castShadow = true;
+    this.scene.add(leftPost);
+
+    const rightPost = new THREE.Mesh(
+      new THREE.CylinderGeometry(postR, postR, GOAL_H, 16),
+      postMat
+    );
+    rightPost.position.set(GOAL_HALF_W, GOAL_H / 2, 0);
+    rightPost.castShadow = true;
+    this.scene.add(rightPost);
+
+    const crossbar = new THREE.Mesh(
+      new THREE.CylinderGeometry(postR, postR, GOAL_HALF_W * 2 + postR * 2, 16),
+      postMat
+    );
+    crossbar.rotation.z = Math.PI / 2;
+    crossbar.position.set(0, GOAL_H, 0);
+    crossbar.castShadow = true;
+    this.scene.add(crossbar);
+
+    const backBar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.042, 0.042, GOAL_HALF_W * 2, 10),
+      postMat
+    );
+    backBar.rotation.z = Math.PI / 2;
+    backBar.position.set(0, 0.04, -GOAL_DEPTH);
+    this.scene.add(backBar);
+
+    for (const side of [-1, 1]) {
+      const sideBottom = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.042, 0.042, GOAL_DEPTH, 10),
+        postMat
+      );
+      sideBottom.rotation.x = Math.PI / 2;
+      sideBottom.position.set(side * GOAL_HALF_W, 0.04, -GOAL_DEPTH / 2);
+      this.scene.add(sideBottom);
+
+      const sideTop = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.036, 0.036, GOAL_DEPTH, 10),
+        postMat
+      );
+      sideTop.rotation.x = Math.PI / 2;
+      sideTop.position.set(side * GOAL_HALF_W, GOAL_H, -GOAL_DEPTH / 2);
+      this.scene.add(sideTop);
+    }
+
+    // High-visibility crisp Diamond/Square Stadium Net Texture
+    const netCan = document.createElement('canvas');
+    netCan.width = 64;
+    netCan.height = 64;
+    const nctx = netCan.getContext('2d')!;
+    nctx.clearRect(0, 0, 64, 64);
+    nctx.strokeStyle = 'rgba(226, 232, 240, 0.36)';
+    nctx.lineWidth = 2.5;
+    nctx.beginPath();
+    nctx.moveTo(0, 0);
+    nctx.lineTo(64, 64);
+    nctx.moveTo(64, 0);
+    nctx.lineTo(0, 64);
+    nctx.stroke();
+    nctx.strokeStyle = 'rgba(255, 255, 255, 0.98)';
+    nctx.lineWidth = 6.5;
+    nctx.strokeRect(0, 0, 64, 64);
+    const netTex = new THREE.CanvasTexture(netCan);
+    netTex.colorSpace = THREE.SRGBColorSpace;
+    netTex.wrapS = THREE.RepeatWrapping;
+    netTex.wrapT = THREE.RepeatWrapping;
+    netTex.repeat.set(22, 9);
+
+    const netMat = new THREE.MeshBasicMaterial({
+      color: '#f8fafc',
+      map: netTex,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const cols = 21;
+    const rows = 11;
+    const depthSegs = 6;
+
+    // 1. Deformable Roof Net (x: -W..+W, z: 0..-GOAL_DEPTH) — rear edge locked to top row of backNet!
+    this.roofNetGeo = new THREE.PlaneGeometry(GOAL_HALF_W * 2, GOAL_DEPTH, cols - 1, depthSegs - 1);
+    const roofPos = this.roofNetGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let d = 0; d < depthSegs; d++) {
+      const z = -(d / (depthSegs - 1)) * GOAL_DEPTH;
+      for (let c = 0; c < cols; c++) {
+        const idx = d * cols + c;
+        const x = -GOAL_HALF_W + (c / (cols - 1)) * (GOAL_HALF_W * 2);
+        roofPos.setXYZ(idx, x, GOAL_H, z);
+      }
+    }
+    roofPos.needsUpdate = true;
+    this.scene.add(new THREE.Mesh(this.roofNetGeo, netMat));
+
+    // 2. Deformable Left & Right Side Nets (cols = depthSegs along Z, rows = 11 along Y)
+    const buildSideNetGeo = (xConst: number) => {
+      const geo = new THREE.BufferGeometry();
+      const positions = new Float32Array(depthSegs * rows * 3);
+      const uvs = new Float32Array(depthSegs * rows * 2);
+      const indices: number[] = [];
+      for (let r = 0; r < rows; r++) {
+        const y = (r / (rows - 1)) * GOAL_H;
+        for (let d = 0; d < depthSegs; d++) {
+          const z = -(d / (depthSegs - 1)) * GOAL_DEPTH;
+          const idx = r * depthSegs + d;
+          positions[idx * 3] = xConst;
+          positions[idx * 3 + 1] = y;
+          positions[idx * 3 + 2] = z;
+          uvs[idx * 2] = d / (depthSegs - 1);
+          uvs[idx * 2 + 1] = r / (rows - 1);
+        }
+      }
+      for (let r = 0; r < rows - 1; r++) {
+        for (let d = 0; d < depthSegs - 1; d++) {
+          const a = r * depthSegs + d;
+          const b = a + 1;
+          const c = (r + 1) * depthSegs + d;
+          const e = c + 1;
+          indices.push(a, b, c, b, e, c);
+        }
+      }
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
+      return geo;
+    };
+
+    this.leftSideNetGeo = buildSideNetGeo(-GOAL_HALF_W);
+    this.rightSideNetGeo = buildSideNetGeo(GOAL_HALF_W);
+    this.scene.add(new THREE.Mesh(this.leftSideNetGeo, netMat));
+    this.scene.add(new THREE.Mesh(this.rightSideNetGeo, netMat));
+
+    // 3. Deformable High-Res Back Net (21 cols x 11 rows synced to engine.netNodes)
+    const positions = new Float32Array(cols * rows * 3);
+    const uvs = new Float32Array(cols * rows * 2);
+    const indices: number[] = [];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c;
+        positions[idx * 3] = -GOAL_HALF_W + (c / (cols - 1)) * (GOAL_HALF_W * 2);
+        positions[idx * 3 + 1] = (r / (rows - 1)) * GOAL_H;
+        positions[idx * 3 + 2] = -GOAL_DEPTH;
+        uvs[idx * 2] = c / (cols - 1);
+        uvs[idx * 2 + 1] = r / (rows - 1);
+      }
+    }
+
+    for (let r = 0; r < rows - 1; r++) {
+      for (let c = 0; c < cols - 1; c++) {
+        const a = r * cols + c;
+        const b = a + 1;
+        const d = (r + 1) * cols + c;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
+    }
+
+    this.backNetGeo = new THREE.BufferGeometry();
+    this.backNetGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.backNetGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    this.backNetGeo.setIndex(indices);
+
+    const backNetMesh = new THREE.Mesh(this.backNetGeo, netMat);
+    this.scene.add(backNetMesh);
+
+    // 4. Vivid Glowing Blue Goalkeeper Dive-Zone Highlights inside the Goalmouth
+    const zoneSpecs: { dir: DiveDirection; x: number; y: number; w: number; h: number }[] = [
+      { dir: 'left-high', x: -2.44, y: 1.83, w: 2.38, h: 1.18 },
+      { dir: 'left-low', x: -2.44, y: 0.61, w: 2.38, h: 1.18 },
+      { dir: 'center', x: 0, y: 1.22, w: 2.38, h: 2.36 },
+      { dir: 'right-low', x: 2.44, y: 0.61, w: 2.38, h: 1.18 },
+      { dir: 'right-high', x: 2.44, y: 1.83, w: 2.38, h: 1.18 },
+    ];
+
+    for (const zc of zoneSpecs) {
+      const group = new THREE.Group();
+      group.position.set(zc.x, zc.y, 0.045);
+
+      const planeGeo = new THREE.PlaneGeometry(zc.w, zc.h);
+      const fillMat = new THREE.MeshBasicMaterial({
+        color: '#1d4ed8',
+        transparent: true,
+        opacity: 0.48,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const fillMesh = new THREE.Mesh(planeGeo, fillMat);
+
+      const edgesGeo = new THREE.EdgesGeometry(planeGeo);
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: '#38bdf8',
+        transparent: true,
+        opacity: 1.0,
+      });
+      const edgeLines = new THREE.LineSegments(edgesGeo, edgeMat);
+      edgeLines.position.z = 0.008;
+
+      group.add(fillMesh, edgeLines);
+      group.renderOrder = 18;
+      group.visible = false;
+      this.scene.add(group);
+      this.diveZoneMeshes.set(zc.dir, { group, fillMat, edgeMat });
+    }
+
+    // Blue corner illumination light when goalkeeper selects a save zone
+    this.diveZoneLight = new THREE.PointLight('#38bdf8', 0, 6.2, 1.4);
+    this.diveZoneLight.position.set(0, 1.25, 0.65);
+    this.scene.add(this.diveZoneLight);
+  }
+
+  private createSharedRigGeos(): SharedRigGeos {
+    const torsoProfile = [
+      new THREE.Vector2(0.01, 0.0),
+      new THREE.Vector2(0.132, 0.03),
+      new THREE.Vector2(0.144, 0.14),
+      new THREE.Vector2(0.172, 0.28),
+      new THREE.Vector2(0.188, 0.4),
+      new THREE.Vector2(0.162, 0.48),
+      new THREE.Vector2(0.088, 0.52),
+      new THREE.Vector2(0.01, 0.525),
+    ];
+
+    return {
+      shadowDisc: new THREE.CircleGeometry(0.46, 14),
+      pelvis: new THREE.CapsuleGeometry(0.114, 0.14, 4, 10),
+      waistBlend: new THREE.SphereGeometry(0.148, 10, 8),
+      chest: new THREE.LatheGeometry(torsoProfile, 14),
+      collar: new THREE.TorusGeometry(0.086, 0.02, 6, 14),
+      namePlane: new THREE.PlaneGeometry(0.44, 0.15),
+      neck: new THREE.CylinderGeometry(0.062, 0.082, 0.15, 10),
+      head: new THREE.SphereGeometry(0.132, 14, 12),
+      hairCap: new THREE.SphereGeometry(0.139, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      deltoid: new THREE.SphereGeometry(0.068, 10, 8),
+      sleeve: new THREE.CapsuleGeometry(0.055, 0.165, 4, 8),
+      cuff: new THREE.CylinderGeometry(0.054, 0.054, 0.026, 8),
+      elbowCap: new THREE.SphereGeometry(0.046, 8, 8),
+      forearm: new THREE.CapsuleGeometry(0.044, 0.175, 4, 8),
+      playerHand: new THREE.SphereGeometry(0.052, 8, 8),
+      keeperGlove: new THREE.CapsuleGeometry(0.068, 0.095, 4, 8),
+      wristBand: new THREE.CylinderGeometry(0.052, 0.052, 0.048, 8),
+      captainBand: new THREE.CylinderGeometry(0.062, 0.062, 0.046, 8),
+      hipSphere: new THREE.SphereGeometry(0.084, 8, 8),
+      thighShorts: new THREE.CapsuleGeometry(0.078, 0.15, 4, 8),
+      thighSkin: new THREE.CapsuleGeometry(0.062, 0.125, 4, 8),
+      kneeJoint: new THREE.SphereGeometry(0.058, 8, 8),
+      calf: new THREE.CapsuleGeometry(0.053, 0.275, 4, 8),
+      sockBand: new THREE.CylinderGeometry(0.059, 0.059, 0.04, 8),
+      boot: new THREE.CapsuleGeometry(0.052, 0.125, 4, 8),
+      bootStripe: new THREE.CapsuleGeometry(0.054, 0.08, 3, 6),
+    };
+  }
+
+  private createPlayerRig(isKeeper: boolean, castShadows = true): PlayerRig {
+    const root = new THREE.Group();
+    const g = this.sharedRigGeos;
+
+    const jerseyCanvas = document.createElement('canvas');
+    jerseyCanvas.width = 256;
+    jerseyCanvas.height = 256;
+    const jerseyCtx = jerseyCanvas.getContext('2d')!;
+    const jerseyTex = new THREE.CanvasTexture(jerseyCanvas);
+    jerseyTex.colorSpace = THREE.SRGBColorSpace;
+
+    const jerseyMat = new THREE.MeshStandardMaterial({
+      map: jerseyTex,
+      roughness: 0.56,
+      metalness: 0.06,
+    });
+    const sleeveMat = new THREE.MeshStandardMaterial({
+      color: isKeeper ? '#eab308' : '#c8102e',
+      roughness: 0.58,
+      metalness: 0.06,
+    });
+    const shortsMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      roughness: 0.72,
+    });
+    const socksMat = new THREE.MeshStandardMaterial({
+      color: '#1e293b',
+      roughness: 0.75,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: '#d4af37',
+      roughness: 0.4,
+      metalness: 0.15,
+    });
+    const gloveMat = new THREE.MeshStandardMaterial({
+      color: isKeeper ? '#f8fafc' : '#b87d56',
+      roughness: 0.36,
+      emissive: isKeeper ? '#1e293b' : '#000000',
+      emissiveIntensity: isKeeper ? 0.25 : 0,
+    });
+
+    // Soft Grounded Contact Shadow
+    const shadowDisc = new THREE.Mesh(
+      g.shadowDisc,
+      new THREE.MeshBasicMaterial({
+        color: '#000000',
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+      })
+    );
+    shadowDisc.rotation.x = -Math.PI / 2;
+    shadowDisc.position.y = 0.016;
+    root.add(shadowDisc);
+
+    // Hips & Smooth Rounded Athletic Pelvis
+    const hips = new THREE.Group();
+    hips.position.y = 0.94;
+    root.add(hips);
+
+    const pelvisMesh = new THREE.Mesh(g.pelvis, shortsMat);
+    pelvisMesh.rotation.z = Math.PI / 2;
+    pelvisMesh.scale.set(0.95, 1.0, 0.96);
+    pelvisMesh.castShadow = castShadows;
+    hips.add(pelvisMesh);
+
+    const waistBlend = new THREE.Mesh(g.waistBlend, shortsMat);
+    waistBlend.position.y = 0.04;
+    waistBlend.scale.set(1.12, 0.65, 0.8);
+    hips.add(waistBlend);
+
+    // Sculpted Organic Athletic Torso
+    const torso = new THREE.Group();
+    torso.position.y = 0.075;
+    hips.add(torso);
+
+    const chestMesh = new THREE.Mesh(g.chest, jerseyMat);
+    chestMesh.scale.set(1.18, 1.0, 0.72);
+    chestMesh.castShadow = castShadows;
+    torso.add(chestMesh);
+
+    const collar = new THREE.Mesh(g.collar, accentMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 0.515;
+    torso.add(collar);
+
+    // Registered Player Name ONLY on Jersey Back (No Extra Clutter or Back Numbers)
+    const nameCan = document.createElement('canvas');
+    nameCan.width = 384;
+    nameCan.height = 128;
+    const jerseyNameCtx = nameCan.getContext('2d')!;
+    const jerseyNameTex = new THREE.CanvasTexture(nameCan);
+    jerseyNameTex.colorSpace = THREE.SRGBColorSpace;
+    const jerseyNameMesh = new THREE.Mesh(
+      g.namePlane,
+      new THREE.MeshBasicMaterial({
+        map: jerseyNameTex,
+        transparent: true,
+        depthWrite: false,
+      })
+    );
+    jerseyNameMesh.position.set(0, 0.35, 0.142);
+    torso.add(jerseyNameMesh);
+
+    // Seamless Connected Neck Joining Torso Collar & Head
+    const neck = new THREE.Mesh(g.neck, this.sharedSkinMat);
+    neck.position.y = 0.565;
+    torso.add(neck);
+
+    const headMesh = new THREE.Mesh(g.head, this.sharedSkinMat);
+    headMesh.position.y = 0.71;
+    headMesh.castShadow = castShadows;
+    torso.add(headMesh);
+
+    const hairCap = new THREE.Mesh(g.hairCap, this.sharedHairMat);
+    hairCap.position.y = 0.722;
+    hairCap.rotation.x = -0.18;
+    torso.add(hairCap);
+
+    const buildArm = (side: -1 | 1) => {
+      const shoulder = new THREE.Group();
+      shoulder.position.set(side * 0.218, 0.438, 0);
+      torso.add(shoulder);
+
+      const deltoid = new THREE.Mesh(g.deltoid, sleeveMat);
+      shoulder.add(deltoid);
+
+      const sleeve = new THREE.Mesh(g.sleeve, sleeveMat);
+      sleeve.position.y = -0.125;
+      sleeve.castShadow = castShadows;
+      shoulder.add(sleeve);
+
+      const cuff = new THREE.Mesh(g.cuff, accentMat);
+      cuff.position.y = -0.225;
+      shoulder.add(cuff);
+
+      const elbow = new THREE.Group();
+      elbow.position.y = -0.255;
+      shoulder.add(elbow);
+
+      const elbowCap = new THREE.Mesh(
+        g.elbowCap,
+        isKeeper ? sleeveMat : this.sharedSkinMat
+      );
+      elbow.add(elbowCap);
+
+      const forearm = new THREE.Mesh(
+        g.forearm,
+        isKeeper ? sleeveMat : this.sharedSkinMat
+      );
+      forearm.position.y = -0.12;
+      forearm.castShadow = castShadows;
+      elbow.add(forearm);
+
+      const hand = new THREE.Mesh(
+        isKeeper ? g.keeperGlove : g.playerHand,
+        gloveMat
+      );
+      if (isKeeper) {
+        hand.scale.set(1.42, 1.18, 0.68);
+      } else {
+        hand.scale.set(0.92, 1.18, 0.72);
+      }
+      hand.position.y = -0.264;
+      elbow.add(hand);
+
+      // Subtle thumb silhouette for organic palm/glove read
+      const thumb = new THREE.Mesh(g.elbowCap, gloveMat);
+      thumb.scale.set(isKeeper ? 0.56 : 0.42, 0.68, 0.42);
+      thumb.position.set(-side * (isKeeper ? 0.065 : 0.042), -0.242, -0.018);
+      elbow.add(thumb);
+
+      if (isKeeper) {
+        const wristBand = new THREE.Mesh(g.wristBand, accentMat);
+        wristBand.position.y = -0.21;
+        elbow.add(wristBand);
+      }
+
+      return { shoulder, elbow };
+    };
+
+    const leftArm = buildArm(-1);
+    const rightArm = buildArm(1);
+
+    if (!isKeeper) {
+      const band = new THREE.Mesh(g.captainBand, accentMat);
+      band.position.y = -0.14;
+      leftArm.shoulder.add(band);
+    }
+
+    const buildLeg = (side: -1 | 1) => {
+      const hip = new THREE.Group();
+      hip.position.set(side * 0.115, -0.04, 0);
+      hips.add(hip);
+
+      const hipSphere = new THREE.Mesh(g.hipSphere, shortsMat);
+      hip.add(hipSphere);
+
+      const thighShorts = new THREE.Mesh(g.thighShorts, shortsMat);
+      thighShorts.position.y = -0.12;
+      thighShorts.castShadow = castShadows;
+      hip.add(thighShorts);
+
+      const thighSkin = new THREE.Mesh(g.thighSkin, this.sharedSkinMat);
+      thighSkin.position.y = -0.31;
+      hip.add(thighSkin);
+
+      const knee = new THREE.Group();
+      knee.position.y = -0.43;
+      hip.add(knee);
+
+      const kneeJoint = new THREE.Mesh(g.kneeJoint, this.sharedSkinMat);
+      knee.add(kneeJoint);
+
+      const calf = new THREE.Mesh(g.calf, socksMat);
+      calf.position.y = -0.19;
+      calf.castShadow = castShadows;
+      knee.add(calf);
+
+      const sockBand = new THREE.Mesh(g.sockBand, accentMat);
+      sockBand.position.y = -0.045;
+      knee.add(sockBand);
+
+      const boot = new THREE.Mesh(g.boot, this.sharedBootMat);
+      boot.rotation.x = Math.PI / 2;
+      boot.scale.set(1.0, 1.0, 0.78);
+      boot.position.set(0, -0.42, -0.045);
+      boot.castShadow = castShadows;
+      knee.add(boot);
+
+      const bootStripe = new THREE.Mesh(g.bootStripe, accentMat);
+      bootStripe.rotation.x = Math.PI / 2;
+      bootStripe.scale.set(1.02, 1.02, 0.3);
+      bootStripe.position.set(0, -0.415, -0.04);
+      knee.add(bootStripe);
+
+      return { hip, knee };
+    };
+
+    const leftLeg = buildLeg(-1);
+    const rightLeg = buildLeg(1);
+
+    return {
+      root,
+      hips,
+      torso,
+      jerseyMat,
+      sleeveMat,
+      shortsMat,
+      socksMat,
+      accentMat,
+      gloveMat,
+      jerseyCtx,
+      jerseyTex,
+      jerseyNameMesh,
+      jerseyNameCtx,
+      jerseyNameTex,
+      leftShoulder: leftArm.shoulder,
+      leftElbow: leftArm.elbow,
+      rightShoulder: rightArm.shoulder,
+      rightElbow: rightArm.elbow,
+      leftHip: leftLeg.hip,
+      leftKnee: leftLeg.knee,
+      rightHip: rightLeg.hip,
+      rightKnee: rightLeg.knee,
+      shadowDisc,
+      lastBackName: '',
+      lastKitKey: '',
+    };
+  }
+
+  private applyClubToRig(
+    rig: PlayerRig,
+    club: EgyptianClub,
+    isKeeper: boolean,
+    backPlayerName: string
+  ) {
+    const primary = isKeeper ? club.gkPrimary : club.primary;
+    const secondary = isKeeper ? club.gkSecondary : club.secondary;
+    const kitKey = `${club.id}_${isKeeper ? 'gk' : 'out'}_${primary}_${secondary}`;
+
+    if (rig.lastKitKey !== kitKey) {
+      const ctx = rig.jerseyCtx;
+      ctx.fillStyle = primary;
+      ctx.fillRect(0, 0, 256, 256);
+
+      // Subtle vertical athletic weave & chest band
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      for (let x = 0; x < 256; x += 24) {
+        ctx.fillRect(x, 0, 10, 256);
+      }
+      ctx.fillStyle = secondary;
+      ctx.fillRect(0, 102, 256, 28);
+      ctx.fillStyle = 'rgba(0,0,0,0.14)';
+      ctx.fillRect(0, 130, 256, 6);
+      ctx.fillRect(0, 98, 256, 4);
+
+      rig.jerseyTex.needsUpdate = true;
+      rig.sleeveMat.color.set(primary);
+      rig.shortsMat.color.set(isKeeper ? club.gkPrimary : club.shorts);
+      rig.socksMat.color.set(isKeeper ? club.gkSecondary : club.socks);
+      rig.accentMat.color.set(secondary);
+      if (isKeeper) {
+        // High-contrast unmistakable goalkeeper gloves (vivid white or sky-blue)
+        const isLightPrimary =
+          primary.toLowerCase() === '#f8fafc' || primary.toLowerCase() === '#ffffff';
+        rig.gloveMat.color.set(isLightPrimary ? '#38bdf8' : '#f8fafc');
+        rig.gloveMat.emissive.set(isLightPrimary ? '#0284c7' : '#94a3b8');
+        rig.gloveMat.emissiveIntensity = 0.32;
+      }
+      rig.lastKitKey = kitKey;
+    }
+
+    const cleanName = backPlayerName.trim().slice(0, 18);
+    const nameKey = `${cleanName}__${secondary}`;
+    if (rig.lastBackName !== nameKey) {
+      const ctx = rig.jerseyNameCtx;
+      ctx.clearRect(0, 0, 384, 128);
+      if (cleanName) {
+        const fontSize = cleanName.length > 12 ? 42 : cleanName.length > 8 ? 50 : 58;
+        ctx.font = `900 ${fontSize}px "Cairo", "Tajawal", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 10;
+        ctx.strokeStyle = 'rgba(5, 8, 14, 0.82)';
+        ctx.strokeText(cleanName, 192, 64);
+        ctx.fillStyle = secondary === primary ? '#ffffff' : secondary;
+        ctx.fillText(cleanName, 192, 64);
+      }
+      rig.jerseyNameTex.needsUpdate = true;
+      rig.lastBackName = nameKey;
+    }
+  }
+
+  private resetRigPose(rig: PlayerRig) {
+    rig.hips.position.set(0, 0.94, 0);
+    rig.hips.rotation.set(0, 0, 0);
+    rig.torso.rotation.set(0, 0, 0);
+    // Negative leftShoulder.z & positive rightShoulder.z abduct OUTWARD away from torso (zero clipping!)
+    rig.leftShoulder.rotation.set(0.12, 0, -0.32);
+    rig.rightShoulder.rotation.set(0.12, 0, 0.32);
+    rig.leftElbow.rotation.set(0.36, 0, 0);
+    rig.rightElbow.rotation.set(0.36, 0, 0);
+    rig.leftHip.rotation.set(0, 0, 0);
+    rig.rightHip.rotation.set(0, 0, 0);
+    rig.leftKnee.rotation.set(0, 0, 0);
+    rig.rightKnee.rotation.set(0, 0, 0);
+  }
+
+  private updateBallSkin(ballSkin: BallOption) {
+    if (this.lastBallSkinId === ballSkin.id) return;
+    this.lastBallSkinId = ballSkin.id;
+
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 256;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = ballSkin.baseColor;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Subtle panel seam shading
+    ctx.strokeStyle = 'rgba(15,23,42,0.18)';
+    ctx.lineWidth = 3;
+    for (let x = 0; x <= 512; x += 64) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 256);
+      ctx.stroke();
+    }
+
+    // Crisp classic pentagon patches
+    ctx.fillStyle = ballSkin.panelColor;
+    const patches = [
+      [64, 64],
+      [192, 192],
+      [320, 64],
+      [448, 192],
+      [128, 128],
+      [384, 128],
+    ];
+    for (const [px, py] of patches) {
+      ctx.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const ang = (i / 5) * Math.PI * 2;
+        const rx = px + Math.cos(ang) * 32;
+        const ry = py + Math.sin(ang) * 32;
+        if (i === 0) ctx.moveTo(rx, ry);
+        else ctx.lineTo(rx, ry);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = ballSkin.accentColor;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = ballSkin.accentColor;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(0, 128);
+    ctx.lineTo(512, 128);
+    ctx.stroke();
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    this.ballMat.map = tex;
+    this.ballMat.needsUpdate = true;
+  }
+
+  public isSoftwareMode(): boolean {
+    return this.isSoftwareGl;
+  }
+
+  public getWebGLContext(): WebGL2RenderingContext | null {
+    return this.renderer.getContext() as WebGL2RenderingContext | null;
+  }
+
+  public screenToGoalPoint(
+    clientX: number,
+    clientY: number
+  ): { x: number; y: number } | null {
+    if (this.disposed) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.tempVec.set(ndcX, ndcY, 0.5).unproject(this.camera);
+    this.aimDirVec.copy(this.tempVec).sub(this.camera.position).normalize();
+
+    if (Math.abs(this.aimDirVec.z) < 0.001) return null;
+    const t = (0.14 - this.camera.position.z) / this.aimDirVec.z;
+    if (t <= 0) return null;
+
+    const hitX = this.camera.position.x + this.aimDirVec.x * t;
+    const hitY = this.camera.position.y + this.aimDirVec.y * t;
+
+    return {
+      x: Math.max(-4.15, Math.min(4.15, hitX)),
+      y: Math.max(0.18, Math.min(3.1, hitY)),
+    };
+  }
+
+  public resize() {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  public render(
+    engine: PenaltyEngine,
+    playerClub: EgyptianClub,
+    opponentClub: EgyptianClub,
+    ballSkin: BallOption
+  ) {
+    if (this.disposed) return;
+
+    const now = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastRenderTime) / 1000));
+    this.lastRenderTime = now;
+
+    this.updateBallSkin(ballSkin);
+
+    // 1. Dynamic Intro Lighting Show vs Focused Night Shooting Floodlights + Jumbotron
+    const isIntro = engine.phase === 'stadium_intro';
+    const isEntranceColorPhase =
+      isIntro || engine.phase === 'prematch_vs' || engine.phase === 'prematch_lineups';
+
+    if (isEntranceColorPhase) {
+      const hue = (engine.crowdTime * 0.14) % 1;
+      this.introAccentColor.setHSL(hue, 0.85, 0.56);
+      this.hemiLight.color.lerp(this.introAccentColor, Math.min(1, dt * 4));
+      this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.72, 4.5, dt);
+      this.rimLight.color.setHSL((hue + 0.35) % 1, 0.9, 0.6);
+      this.rimLight.intensity = THREE.MathUtils.damp(this.rimLight.intensity, 1.38, 4.5, dt);
+      this.keyLight.color.lerp(new THREE.Color('#fde68a'), Math.min(1, dt * 3));
+      this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, 1.48, 4.5, dt);
+      this.ledMat.emissive.copy(this.introAccentColor);
+      this.ledMat.emissiveIntensity = 1.25;
+      this.renderer.toneMappingExposure = THREE.MathUtils.damp(
+        this.renderer.toneMappingExposure,
+        0.96,
+        4.5,
+        dt
+      );
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.lerp(this.introAccentColor.clone().multiplyScalar(0.14), Math.min(1, dt * 3));
+      }
+    } else {
+      // Focused Night Stadium Floodlights for Shooting & Saving
+      this.hemiLight.color.lerp(new THREE.Color('#3b6cb7'), Math.min(1, dt * 5));
+      this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.54, 5, dt);
+      this.rimLight.color.lerp(new THREE.Color('#38bdf8'), Math.min(1, dt * 5));
+      this.rimLight.intensity = THREE.MathUtils.damp(this.rimLight.intensity, 0.78, 5, dt);
+      this.keyLight.color.lerp(new THREE.Color('#dcebff'), Math.min(1, dt * 5));
+      this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, 1.58, 5, dt);
+      this.ledMat.emissive.lerp(new THREE.Color('#3b82f6'), Math.min(1, dt * 5));
+      this.ledMat.emissiveIntensity = 0.88;
+      this.renderer.toneMappingExposure = THREE.MathUtils.damp(
+        this.renderer.toneMappingExposure,
+        0.88,
+        5,
+        dt
+      );
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.lerp(new THREE.Color('#020714'), Math.min(1, dt * 5));
+      }
+    }
+
+    this.updateJumbotronTexture(
+      playerClub,
+      opponentClub,
+      engine.registeredPlayerName
+    );
+    if (isIntro) {
+      // Smooth dynamic hover/slide across outside stadium skyline during intro
+      this.jGroup.position.x = THREE.MathUtils.damp(
+        this.jGroup.position.x,
+        Math.sin(engine.crowdTime * 1.05) * 1.85,
+        4.0,
+        dt
+      );
+      this.jGroup.position.y = 10.6 + Math.sin(engine.crowdTime * 1.7) * 0.22;
+    } else {
+      this.jGroup.position.x = THREE.MathUtils.damp(this.jGroup.position.x, 0, 6, dt);
+      this.jGroup.position.y = THREE.MathUtils.damp(this.jGroup.position.y, 10.6, 6, dt);
+    }
+
+    // 2. Ultra-Smooth Camera Damping (snaps cleanly only behind black curtain or first frame)
+    let shakeX = 0;
+    let shakeY = 0;
+    if (engine.shakeTime > 0) {
+      const mag = engine.shakeIntensity * 0.015 * (engine.shakeTime / 0.35);
+      shakeX = (Math.random() - 0.5) * mag;
+      shakeY = (Math.random() - 0.5) * mag;
+    }
+
+    if (!this.camInitialized || engine.curtainAlpha > 0.92) {
+      this.camPosSmooth.set(engine.cameraPos.x, engine.cameraPos.y, engine.cameraPos.z);
+      this.camLookSmooth.set(engine.cameraLook.x, engine.cameraLook.y, engine.cameraLook.z);
+      this.camInitialized = true;
+    } else {
+      const smoothLambda = isIntro ? 7.2 : 11.5;
+      this.camPosSmooth.x = THREE.MathUtils.damp(this.camPosSmooth.x, engine.cameraPos.x, smoothLambda, dt);
+      this.camPosSmooth.y = THREE.MathUtils.damp(this.camPosSmooth.y, engine.cameraPos.y, smoothLambda, dt);
+      this.camPosSmooth.z = THREE.MathUtils.damp(this.camPosSmooth.z, engine.cameraPos.z, smoothLambda, dt);
+      this.camLookSmooth.x = THREE.MathUtils.damp(this.camLookSmooth.x, engine.cameraLook.x, smoothLambda, dt);
+      this.camLookSmooth.y = THREE.MathUtils.damp(this.camLookSmooth.y, engine.cameraLook.y, smoothLambda, dt);
+      this.camLookSmooth.z = THREE.MathUtils.damp(this.camLookSmooth.z, engine.cameraLook.z, smoothLambda, dt);
+    }
+
+    this.camera.position.set(
+      this.camPosSmooth.x + shakeX,
+      this.camPosSmooth.y + shakeY,
+      this.camPosSmooth.z
+    );
+    this.camera.lookAt(this.camLookSmooth);
+
+    // 3. Curtain Fade Alpha
+    const cMat = this.curtainMesh.material as THREE.MeshBasicMaterial;
+    cMat.opacity = Math.max(0, Math.min(1, engine.curtainAlpha));
+    this.curtainMesh.visible = cMat.opacity > 0.01;
+
+    // 4. Synchronized Deformable Back + Roof + Side Nets
+    const cols = engine.netCols;
+    const rows = engine.netRows;
+    const depthSegs = 6;
+    const backPosAttr = this.backNetGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < engine.netNodes.length; i++) {
+      const node = engine.netNodes[i];
+      backPosAttr.setXYZ(
+        i,
+        node.baseX + node.dispX,
+        node.baseY + node.dispY,
+        node.baseZ + node.dispZ
+      );
+    }
+    backPosAttr.needsUpdate = true;
+
+    const roofPosAttr = this.roofNetGeo.getAttribute('position') as THREE.BufferAttribute;
+    const topRowOffset = (rows - 1) * cols;
+    for (let d = 0; d < depthSegs; d++) {
+      const k = d / (depthSegs - 1);
+      const easeK = Math.sin(k * Math.PI * 0.5);
+      for (let c = 0; c < cols; c++) {
+        const topNode = engine.netNodes[topRowOffset + c];
+        const idx = d * cols + c;
+        roofPosAttr.setXYZ(
+          idx,
+          topNode.baseX + topNode.dispX * easeK,
+          GOAL_H + topNode.dispY * easeK,
+          -GOAL_DEPTH * k + topNode.dispZ * easeK
+        );
+      }
+    }
+    roofPosAttr.needsUpdate = true;
+
+    const leftPosAttr = this.leftSideNetGeo.getAttribute('position') as THREE.BufferAttribute;
+    const rightPosAttr = this.rightSideNetGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let r = 0; r < rows; r++) {
+      const leftNode = engine.netNodes[r * cols];
+      const rightNode = engine.netNodes[r * cols + (cols - 1)];
+      for (let d = 0; d < depthSegs; d++) {
+        const k = d / (depthSegs - 1);
+        const easeK = Math.sin(k * Math.PI * 0.5);
+        const idx = r * depthSegs + d;
+        leftPosAttr.setXYZ(
+          idx,
+          -GOAL_HALF_W + leftNode.dispX * easeK,
+          leftNode.baseY + leftNode.dispY * easeK,
+          -GOAL_DEPTH * k + leftNode.dispZ * easeK
+        );
+        rightPosAttr.setXYZ(
+          idx,
+          GOAL_HALF_W + rightNode.dispX * easeK,
+          rightNode.baseY + rightNode.dispY * easeK,
+          -GOAL_DEPTH * k + rightNode.dispZ * easeK
+        );
+      }
+    }
+    leftPosAttr.needsUpdate = true;
+    rightPosAttr.needsUpdate = true;
+
+    // 5. Fast Instanced Crowd & Egyptian Flags Animation
+    const t = engine.crowdTime;
+    const excite = engine.crowdExcitement;
+    this.crowdFrameTick = (this.crowdFrameTick + 1) % 2;
+    if (excite > 0.06 || this.crowdFrameTick === 0) {
+      const arr = this.crowdMesh.instanceMatrix.array as Float32Array;
+      const speed = 3.2 + excite * 6.5;
+      const amp = 0.05 + excite * 0.34;
+      for (let i = 0; i < this.crowdBaseMatrices.length; i++) {
+        const cb = this.crowdBaseMatrices[i];
+        const s = Math.sin(t * speed + cb.phase);
+        arr[i * 16 + 13] = cb.y + (s > 0 ? s * amp : 0);
+      }
+      this.crowdMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    if (this.handFlagInst && (isIntro || excite > 0.06 || this.crowdFrameTick === 0)) {
+      for (let i = 0; i < this.handFlagBase.length; i++) {
+        const fp = this.handFlagBase[i];
+        this.tempObj.position.set(fp.x, fp.y, fp.z);
+        this.tempObj.rotation.set(
+          0,
+          fp.baseRotY + Math.sin(t * 4.2 + fp.phase) * 0.45,
+          Math.cos(t * 3.1 + fp.phase) * 0.1
+        );
+        this.tempObj.scale.set(1, 1, 1);
+        this.tempObj.updateMatrix();
+        this.handFlagInst.setMatrixAt(i, this.tempObj.matrix);
+      }
+      this.handFlagInst.instanceMatrix.needsUpdate = true;
+    }
+
+    for (const f of this.flags) {
+      f.mesh.rotation.y = f.baseRotY + Math.sin(t * 4.0 + f.phase) * f.swayAmp;
+      f.mesh.rotation.z = Math.cos(t * 3.1 + f.phase) * 0.09;
+    }
+
+    for (let i = 0; i < this.flashSprites.length; i++) {
+      const spr = this.flashSprites[i];
+      const src = engine.flashes[i];
+      if (src) {
+        spr.visible = true;
+        spr.position.set(src.x, src.y + 0.3, src.z);
+        (spr.material as THREE.MeshBasicMaterial).opacity = Math.min(1, src.life * 5);
+      } else {
+        spr.visible = false;
+      }
+    }
+
+    // 6. Particles
+    for (let i = 0; i < this.particleMeshes.length; i++) {
+      const pm = this.particleMeshes[i];
+      const pt = engine.particles[i];
+      if (pt) {
+        pm.visible = true;
+        pm.position.set(pt.x, pt.y, pt.z);
+        pm.rotation.set(pt.life * 8, pt.life * 6, pt.life * 5);
+        (pm.material as THREE.MeshBasicMaterial).color.set(pt.color);
+      } else {
+        pm.visible = false;
+      }
+    }
+
+    // 7. Ball Position, Rotation & Shot Tracer Trail
+    this.ballMesh.position.set(
+      engine.ballPos.x,
+      engine.ballPos.y,
+      engine.ballPos.z
+    );
+    this.ballMesh.rotation.set(
+      engine.ballRot.x,
+      engine.ballRot.y,
+      engine.ballRot.z
+    );
+    const heightScale = Math.max(0.4, 1 - (engine.ballPos.y - BALL_RADIUS) * 0.14);
+    this.ballShadow.position.set(engine.ballPos.x, 0.014, engine.ballPos.z);
+    this.ballShadow.scale.set(heightScale, heightScale, 1);
+
+    const showTrail = engine.phase === 'ball_flight' || engine.phase === 'result';
+    const trail = engine.ballTrail;
+    for (let i = 0; i < this.ballTrailMeshes.length; i++) {
+      const tm = this.ballTrailMeshes[i];
+      const pt = showTrail ? trail[i] : undefined;
+      if (pt && trail.length > 1) {
+        const k = (i + 1) / trail.length;
+        tm.visible = true;
+        tm.position.set(pt.x, pt.y, pt.z);
+        const s = 0.3 + k * 0.65;
+        tm.scale.set(s, s, s);
+        const mat = tm.material as THREE.MeshBasicMaterial;
+        mat.color.set(ballSkin.accentColor);
+        mat.opacity = k * 0.42;
+      } else {
+        tm.visible = false;
+      }
+    }
+
+    // 8. Team Colors & Registered Back Name
+    const shootingClub = engine.role === 'shoot' ? playerClub : opponentClub;
+    const defendingClub = engine.role === 'shoot' ? opponentClub : playerClub;
+    this.applyClubToRig(
+      this.strikerRig,
+      shootingClub,
+      false,
+      engine.isPlayerKickTurn ? engine.registeredPlayerName : engine.activeTakerName
+    );
+    this.applyClubToRig(this.keeperRig, defendingClub, true, '');
+
+    this.poseStriker(engine, dt);
+    this.poseKeeper(engine, dt);
+
+    // 9. Midfield Squad & Corner Celebration vs Defeated Players on Turf (ZERO players behind goal!)
+    const isCornerCeleb = engine.phase === 'winning_celebration';
+    const showMidfieldSquad =
+      engine.phase === 'stadium_intro' ||
+      engine.phase === 'turn_intro' ||
+      engine.phase === 'walk_up' ||
+      engine.phase === 'huddle' ||
+      isCornerCeleb;
+
+    const winnerSide = engine.matchWinner || 'player';
+    const cornerX = winnerSide === 'player' ? -14.8 : 14.8;
+    const cornerZ = 1.2;
+
+    for (const hp of this.huddlePlayers) {
+      hp.rig.root.visible = showMidfieldSquad;
+      if (!hp.rig.root.visible) continue;
+
+      const club = hp.isHome ? playerClub : opponentClub;
+      const squadMemberName =
+        hp.isHome && hp.slotIdx === 3
+          ? engine.registeredPlayerName
+          : club.stars[hp.slotIdx % club.stars.length]?.nameAr || '';
+      this.applyClubToRig(hp.rig, club, false, squadMemberName);
+      this.resetRigPose(hp.rig);
+
+      if (isCornerCeleb) {
+        const isWinningTeam = hp.isHome === (winnerSide === 'player');
+        const celebPhase = Math.min(1, engine.getPhaseTime() / 2.95);
+        if (isWinningTeam) {
+          // Winning teammates sprint cleanly from midfield to gather cheering around the corner flag!
+          const sprintEase = 1 - Math.pow(1 - Math.min(1, celebPhase * 1.12), 2);
+          const angle = (hp.slotIdx - 1.5) * 0.65;
+          const destX = cornerX + Math.cos(angle) * 1.45;
+          const destZ = cornerZ + Math.sin(angle) * 1.35 + 0.85;
+          const curX = hp.baseX + (destX - hp.baseX) * sprintEase;
+          const curZ = hp.baseZ + (destZ - hp.baseZ) * sprintEase;
+          hp.rig.root.position.set(curX, 0, curZ);
+          hp.rig.root.rotation.y = Math.atan2(hp.baseX - destX, hp.baseZ - destZ);
+
+          if (celebPhase < 0.82) {
+            const cyc = t * 12 + hp.phase;
+            const sw = Math.sin(cyc) * 0.6;
+            hp.rig.hips.position.y = 0.92 + Math.abs(Math.sin(cyc)) * 0.05;
+            hp.rig.leftHip.rotation.x = sw;
+            hp.rig.rightHip.rotation.x = -sw;
+            hp.rig.leftKnee.rotation.x = -Math.max(0, sw) * 0.72;
+            hp.rig.rightKnee.rotation.x = -Math.max(0, -sw) * 0.72;
+            hp.rig.leftShoulder.rotation.set(0.25, 0, -2.35);
+            hp.rig.rightShoulder.rotation.set(0.25, 0, 2.35);
+          } else {
+            const jump = Math.abs(Math.sin(t * 7.5 + hp.phase)) * 0.34;
+            hp.rig.hips.position.y = 0.94 + jump;
+            hp.rig.leftShoulder.rotation.set(0.25, 0, -2.55);
+            hp.rig.rightShoulder.rotation.set(0.25, 0, 2.55);
+          }
+        } else {
+          // Losing players sit / collapse dejectedly on the midfield turf!
+          hp.rig.root.position.set(hp.baseX, 0, hp.baseZ);
+          hp.rig.root.rotation.y = 0;
+          hp.rig.hips.position.y = 0.28;
+          hp.rig.hips.rotation.x = -0.18;
+          hp.rig.torso.rotation.x = -0.48;
+          hp.rig.leftHip.rotation.set(1.22, 0, -0.14);
+          hp.rig.rightHip.rotation.set(1.12, 0, 0.14);
+          hp.rig.leftKnee.rotation.x = -1.42;
+          hp.rig.rightKnee.rotation.x = -0.92;
+          hp.rig.leftShoulder.rotation.set(0.85, 0, -0.32);
+          hp.rig.rightShoulder.rotation.set(0.85, 0, 0.32);
+          hp.rig.leftElbow.rotation.x = 1.28;
+          hp.rig.rightElbow.rotation.x = 1.28;
+        }
+      } else {
+        hp.rig.root.position.set(hp.baseX, 0, hp.baseZ);
+        hp.rig.root.rotation.y = 0;
+        const sway = Math.sin(t * 2.9 + hp.phase * 0.5) * 0.025;
+        hp.rig.hips.position.y = 0.94 + Math.abs(sway);
+        hp.rig.torso.rotation.x = Math.sin(t * 1.8 + hp.phase) * 0.04;
+
+        // Link arms neatly across neighbors' shoulders without clipping torso
+        const hasLeftNeighbor = hp.slotIdx > 0;
+        const hasRightNeighbor = hp.slotIdx < 3;
+        if (hasLeftNeighbor) {
+          hp.rig.leftShoulder.rotation.set(0.22, 0, -1.32);
+          hp.rig.leftElbow.rotation.set(0.24, 0, 0);
+        } else {
+          hp.rig.leftShoulder.rotation.set(0.14, 0, -0.34);
+        }
+        if (hasRightNeighbor) {
+          hp.rig.rightShoulder.rotation.set(0.22, 0, 1.32);
+          hp.rig.rightElbow.rotation.set(0.24, 0, 0);
+        } else {
+          hp.rig.rightShoulder.rotation.set(0.14, 0, 0.34);
+        }
+      }
+    }
+
+    // 10. Aim Trajectory Beam + Vivid Shooting Target Reticle
+    const showAim =
+      engine.role === 'shoot' &&
+      engine.isPlayerKickTurn &&
+      (engine.phase === 'aiming' || engine.phase === 'charging');
+    if (showAim) {
+      const targetColor =
+        engine.phase === 'charging'
+          ? engine.power > 0.85
+            ? '#ef4444'
+            : engine.power >= 0.5
+            ? '#facc15'
+            : '#22d3ee'
+          : '#22d3ee';
+
+      this.aimStartVec.set(engine.ballPos.x, engine.ballPos.y, engine.ballPos.z);
+      this.aimEndVec.set(engine.aimX, engine.aimY, 0.14);
+      this.aimDirVec.subVectors(this.aimEndVec, this.aimStartVec);
+      const len = this.aimDirVec.length();
+      this.aimMidVec.addVectors(this.aimStartVec, this.aimEndVec).multiplyScalar(0.5);
+
+      this.aimBeamMesh.visible = true;
+      this.aimBeamMesh.position.copy(this.aimMidVec);
+      this.aimBeamMesh.scale.set(1, len, 1);
+      this.aimBeamMesh.quaternion.setFromUnitVectors(
+        this.upAxisVec,
+        this.aimDirVec.normalize()
+      );
+      (this.aimBeamMesh.material as THREE.MeshBasicMaterial).color.set(targetColor);
+
+      this.aimRingMat.color.set(targetColor);
+      this.aimDiscMat.color.set(targetColor);
+      this.aimReticleGroup.visible = true;
+      this.aimReticleGroup.position.set(engine.aimX, engine.aimY, 0.14);
+      const pulse = 1 + Math.sin(t * 7.5) * 0.09;
+      this.aimReticleGroup.scale.set(pulse, pulse, 1);
+    } else {
+      this.aimBeamMesh.visible = false;
+      this.aimReticleGroup.visible = false;
+    }
+
+    // 10b. Luminous Blue Goalkeeper Dive-Zone Highlight + Blue Goal Light (turns off after kick!)
+    const showDiveHighlight =
+      engine.role === 'save' &&
+      engine.preselectedDive !== null &&
+      (engine.phase === 'aiming' ||
+        engine.phase === 'running' ||
+        engine.phase === 'ball_flight');
+
+    const glowAlpha = 0.52 + Math.sin(t * 7.5) * 0.1;
+    let activeZonePos: THREE.Vector3 | null = null;
+    this.diveZoneMeshes.forEach((entry, dir) => {
+      const active = showDiveHighlight && engine.preselectedDive === dir;
+      entry.group.visible = active;
+      if (active) {
+        entry.fillMat.opacity = glowAlpha;
+        entry.edgeMat.opacity = 1.0;
+        activeZonePos = entry.group.position;
+      }
+    });
+
+    if (activeZonePos) {
+      const p = activeZonePos as THREE.Vector3;
+      this.diveZoneLight.position.set(p.x, p.y, 0.65);
+      this.diveZoneLight.intensity = 5.5 + Math.sin(t * 7.5) * 1.2;
+    } else {
+      this.diveZoneLight.intensity = 0;
+    }
+
+    // 11. Render WebGL Scene
+    this.renderer.render(this.scene, this.camera);
+
+    // 12. Project Striker & Keeper World Heads to Screen %
+    const showLabels =
+      engine.phase !== 'winning_celebration' &&
+      (engine.phase !== 'stadium_intro' || engine.stadiumIntroStep === 'pickup');
+    if (showLabels) {
+      engine.strikerLabelPos = this.projectToScreenPct(
+        engine.strikerPos.x,
+        engine.strikerPos.y + 1.94,
+        engine.strikerPos.z
+      );
+      engine.keeperLabelPos = this.projectToScreenPct(
+        engine.keeperPos.x,
+        engine.keeperPos.y + 2.04,
+        engine.keeperPos.z
+      );
+    } else {
+      engine.strikerLabelPos = null;
+      engine.keeperLabelPos = null;
+    }
+  }
+
+  private poseStriker(engine: PenaltyEngine, dt: number) {
+    const rig = this.strikerRig;
+    rig.root.position.set(
+      engine.strikerPos.x,
+      engine.strikerPos.y,
+      engine.strikerPos.z
+    );
+
+    const t = engine.crowdTime;
+
+    // Neutral stance targets (angled left of ball for natural right-foot curved strike)
+    let rootRy = -0.22;
+    let hipY = 0.94;
+    let hipRx = 0;
+    let hipRz = 0;
+    let torsoRx = -0.05;
+    let torsoRy = 0;
+    let lShX = 0.16;
+    let lShZ = -0.36;
+    let rShX = 0.16;
+    let rShZ = 0.36;
+    let lElX = 0.42;
+    let lElZ = 0;
+    let rElX = 0.42;
+    let rElZ = 0;
+    let lHipX = 0.1;
+    let lHipZ = -0.04;
+    let rHipX = -0.1;
+    let rHipZ = 0.04;
+    let lKneeX = -0.08;
+    let rKneeX = -0.08;
+    let dampRate = 12;
+
+    if (
+      engine.phase === 'prematch_vs' ||
+      engine.phase === 'prematch_lineups' ||
+      engine.phase === 'stadium_intro' ||
+      engine.phase === 'walk_up' ||
+      engine.phase === 'place_ball'
+    ) {
+      rootRy = 0;
+      if (engine.strikerBend > 0.05) {
+        dampRate = 14;
+        torsoRx = -engine.strikerBend * 0.72;
+        hipY = 0.94 - engine.strikerBend * 0.24;
+        lHipX = engine.strikerBend * 0.28;
+        rHipX = engine.strikerBend * 0.28;
+        lKneeX = -engine.strikerBend * 0.56;
+        rKneeX = -engine.strikerBend * 0.56;
+        lShX = 0.82;
+        lShZ = -0.14;
+        rShX = 0.82;
+        rShZ = 0.14;
+        lElX = 0.55;
+        lElZ = 0.22;
+        rElX = 0.55;
+        rElZ = -0.22;
+      } else {
+        const isWalking =
+          (engine.phase === 'stadium_intro' &&
+            engine.stadiumIntroStep === 'pickup') ||
+          engine.phase === 'walk_up' ||
+          engine.phase === 'place_ball';
+        const swing = isWalking ? Math.sin(engine.strikerKickCycle) * 0.4 : 0;
+        lHipX = swing;
+        rHipX = -swing;
+        lKneeX = -Math.max(0, swing) * 0.52;
+        rKneeX = -Math.max(0, -swing) * 0.52;
+        hipY =
+          0.94 +
+          (isWalking ? Math.abs(Math.sin(engine.strikerKickCycle)) * 0.032 : 0);
+        torsoRx = isWalking ? -0.06 : 0;
+        torsoRy = isWalking ? Math.sin(engine.strikerKickCycle) * 0.04 : 0;
+
+        if (engine.ballCarried) {
+          lShX = 0.76;
+          lShZ = -0.12;
+          rShX = 0.76;
+          rShZ = 0.12;
+          lElX = 0.68;
+          lElZ = 0.22;
+          rElX = 0.68;
+          rElZ = -0.22;
+        } else {
+          lShX = 0.12 - swing * 0.42;
+          lShZ = -0.34;
+          rShX = 0.12 + swing * 0.42;
+          rShZ = 0.34;
+          lElX = 0.4;
+          rElX = 0.4;
+        }
+      }
+    } else if (engine.phase === 'running') {
+      dampRate = 18;
+      if (engine.strikerRunStage === 'step_back') {
+        // Quick realistic 1-step left sidestep opening up body angle while staying right in frame!
+        const p = engine.strikerStageProgress;
+        const stepArc = Math.sin(p * Math.PI);
+        rootRy = -0.2 - 0.14 * p;
+        torsoRx = -0.07;
+        torsoRy = 0.1 * p;
+        hipRz = -0.07 * stepArc;
+        lHipX = 0.14 + stepArc * 0.22;
+        lHipZ = -0.22 - stepArc * 0.16;
+        rHipX = -0.08;
+        rHipZ = 0.06 + stepArc * 0.08;
+        lKneeX = -0.24 - stepArc * 0.18;
+        rKneeX = -0.14;
+        lShX = 0.24;
+        rShX = 0.2;
+        lShZ = -0.44 - stepArc * 0.18;
+        rShZ = 0.42;
+        lElX = 0.52;
+        rElX = 0.52;
+        hipY = 0.92 + stepArc * 0.035;
+      } else if (engine.strikerRunStage === 'sprint') {
+        // Curved athletic acceleration sprint from left side toward the penalty spot
+        rootRy = -0.22;
+        const swing = Math.sin(engine.strikerKickCycle) * 0.64;
+        torsoRx = -0.18;
+        torsoRy = -Math.sin(engine.strikerKickCycle) * 0.08;
+        lHipX = swing;
+        rHipX = -swing;
+        lKneeX = -Math.max(0, swing) * 0.78 - 0.06;
+        rKneeX = -Math.max(0, -swing) * 0.78 - 0.06;
+        lShX = 0.16 - swing * 0.52;
+        rShX = 0.16 + swing * 0.52;
+        lShZ = -0.4;
+        rShZ = 0.4;
+        lElX = 0.72;
+        rElX = 0.72;
+        hipY = 0.92 + Math.abs(Math.sin(engine.strikerKickCycle)) * 0.05;
+      } else {
+        // Stage 3: Left plant foot beside ball + natural left body lean + whip RIGHT leg across for curved strike!
+        const s = engine.strikerStrikeSwing; // -1..+0.95
+        rootRy = -0.26;
+        hipY = 0.88;
+        hipRz = s > 0 ? 0.14 : -0.06;
+        torsoRx = -0.06 + Math.max(0, s) * 0.18;
+        torsoRy = s * 0.26;
+
+        // Left plant leg firmly planted left of the ball
+        lHipX = 0.24;
+        lHipZ = 0.08;
+        lKneeX = -0.36;
+
+        // Right kicking leg cocks back on s < 0 then whips cleanly across the ball on s > 0
+        if (s < 0) {
+          rHipX = s * 1.08;
+          rKneeX = -0.94 * Math.abs(s) - 0.15;
+          rHipZ = 0.08;
+        } else {
+          rHipX = s * 1.05;
+          rKneeX = -0.18 - Math.max(0, 1 - s) * 0.35;
+          rHipZ = -s * 0.16;
+        }
+
+        // Counter-balance arms (left arm flares outward cleanly during right-foot whip)
+        lShX = 0.28 + Math.max(0, s) * 0.2;
+        lShZ = -0.88;
+        rShX = -s * 0.44;
+        rShZ = 0.52;
+        lElX = 0.38;
+        rElX = 0.46;
+      }
+    } else if (engine.phase === 'ball_flight') {
+      dampRate = 12;
+      rootRy = -0.24;
+      hipRz = 0.1;
+      torsoRx = 0.12;
+      torsoRy = 0.24;
+      hipY = 0.92;
+      lHipX = -0.14;
+      rHipX = 0.88;
+      rHipZ = -0.16;
+      lKneeX = -0.18;
+      rKneeX = -0.22;
+      lShX = 0.24;
+      lShZ = -0.82;
+      rShX = 0.22;
+      rShZ = 0.58;
+    } else if (engine.phase === 'winning_celebration') {
+      dampRate = 10;
+      const strikerWon =
+        (engine.role === 'shoot') === ((engine.matchWinner || 'player') === 'player');
+      if (strikerWon) {
+        const p = Math.min(1, engine.getPhaseTime() / 2.95);
+        rootRy = engine.matchWinner === 'player' ? 0.95 : -0.95;
+        if (p < 0.78) {
+          const swing = Math.sin(engine.strikerKickCycle) * 0.65;
+          hipY = 0.93 + Math.abs(Math.sin(engine.strikerKickCycle)) * 0.055;
+          torsoRx = -0.14;
+          lHipX = swing;
+          rHipX = -swing;
+          lKneeX = -Math.max(0, swing) * 0.72;
+          rKneeX = -Math.max(0, -swing) * 0.72;
+          lShX = 0.25;
+          lShZ = -2.35;
+          rShX = 0.25;
+          rShZ = 2.35;
+        } else {
+          // Triumphant corner-flag jump & fist pump!
+          const jump = Math.abs(Math.sin(t * 7.8)) * 0.34;
+          hipY = 0.95 + jump;
+          torsoRx = 0.12;
+          lShX = 0.22;
+          lShZ = -2.52;
+          rShX = 0.22;
+          rShZ = 2.52;
+        }
+      } else {
+        // Defeated kicker collapses sitting on the turf in disappointment!
+        rootRy = -0.15;
+        hipY = 0.28;
+        hipRx = -0.18;
+        torsoRx = -0.46;
+        lHipX = 1.24;
+        rHipX = 1.12;
+        lHipZ = -0.14;
+        rHipZ = 0.14;
+        lKneeX = -1.42;
+        rKneeX = -0.92;
+        lShX = 0.88;
+        lShZ = -0.3;
+        rShX = 0.88;
+        rShZ = 0.3;
+        lElX = 1.32;
+        rElX = 1.32;
+      }
+    } else if (engine.phase === 'result') {
+      dampRate = 10;
+      rootRy = -0.18;
+      if (engine.playerReaction === 'celebrate') {
+        const jump = Math.abs(Math.sin(t * 7.2)) * 0.26;
+        hipY = 0.94 + jump;
+        lShX = 0.22;
+        lShZ = -2.42;
+        rShX = 0.22;
+        rShZ = 2.42;
+        torsoRx = 0.12;
+      } else if (engine.playerReaction === 'disappointed') {
+        torsoRx = -0.38;
+        hipY = 0.84;
+        lShX = 0.72;
+        lShZ = -0.34;
+        rShX = 0.72;
+        rShZ = 0.34;
+        lElX = 1.32;
+        rElX = 1.32;
+      }
+    } else {
+      // Crisp poised penalty readiness stance left of ball facing goal with subtle breathing
+      const breathe = Math.sin(t * 3.5) * 0.02;
+      rootRy = -0.24;
+      hipY = 0.94 + breathe;
+      torsoRx = -0.06;
+      lHipX = 0.16;
+      rHipX = -0.16;
+      lShX = 0.18;
+      lShZ = -0.38;
+      rShX = 0.18;
+      rShZ = 0.38;
+      lElX = 0.45;
+      rElX = 0.45;
+    }
+
+    rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, rootRy, dampRate, dt);
+    rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, hipY, dampRate, dt);
+    rig.hips.rotation.z = THREE.MathUtils.damp(rig.hips.rotation.z, hipRz, dampRate, dt);
+    rig.hips.rotation.x = THREE.MathUtils.damp(rig.hips.rotation.x, hipRx, dampRate, dt);
+    rig.torso.rotation.x = THREE.MathUtils.damp(rig.torso.rotation.x, torsoRx, dampRate, dt);
+    rig.torso.rotation.y = THREE.MathUtils.damp(rig.torso.rotation.y, torsoRy, dampRate, dt);
+    rig.leftShoulder.rotation.set(
+      THREE.MathUtils.damp(rig.leftShoulder.rotation.x, lShX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.leftShoulder.rotation.z, lShZ, dampRate, dt)
+    );
+    rig.rightShoulder.rotation.set(
+      THREE.MathUtils.damp(rig.rightShoulder.rotation.x, rShX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.rightShoulder.rotation.z, rShZ, dampRate, dt)
+    );
+    rig.leftElbow.rotation.set(
+      THREE.MathUtils.damp(rig.leftElbow.rotation.x, lElX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.leftElbow.rotation.z, lElZ, dampRate, dt)
+    );
+    rig.rightElbow.rotation.set(
+      THREE.MathUtils.damp(rig.rightElbow.rotation.x, rElX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.rightElbow.rotation.z, rElZ, dampRate, dt)
+    );
+    rig.leftHip.rotation.set(
+      THREE.MathUtils.damp(rig.leftHip.rotation.x, lHipX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.leftHip.rotation.z, lHipZ, dampRate, dt)
+    );
+    rig.rightHip.rotation.set(
+      THREE.MathUtils.damp(rig.rightHip.rotation.x, rHipX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.rightHip.rotation.z, rHipZ, dampRate, dt)
+    );
+    rig.leftKnee.rotation.x = THREE.MathUtils.damp(rig.leftKnee.rotation.x, lKneeX, dampRate, dt);
+    rig.rightKnee.rotation.x = THREE.MathUtils.damp(rig.rightKnee.rotation.x, rKneeX, dampRate, dt);
+  }
+
+  private poseKeeper(engine: PenaltyEngine, dt: number) {
+    const rig = this.keeperRig;
+    rig.root.rotation.y = Math.PI;
+    rig.root.position.set(
+      engine.keeperPos.x,
+      engine.keeperPos.y,
+      engine.keeperPos.z
+    );
+
+    const t = engine.crowdTime;
+
+    let hipY = 0.85;
+    let hipRx = 0;
+    let hipRz = 0;
+    let torsoRx = -0.18;
+    let lShX = 0.48;
+    let lShZ = -0.68;
+    let rShX = 0.48;
+    let rShZ = 0.68;
+    let lElX = 0.68;
+    let rElX = 0.68;
+    let lHipX = 0.32;
+    let lHipZ = 0;
+    let rHipX = 0.32;
+    let rHipZ = 0;
+    let lKneeX = -0.48;
+    let rKneeX = -0.48;
+    let dampRate = 14;
+
+    if (engine.phase === 'winning_celebration') {
+      dampRate = 9;
+      const keeperWon =
+        (engine.role === 'save') === ((engine.matchWinner || 'player') === 'player');
+      if (keeperWon) {
+        rig.root.rotation.y = engine.matchWinner === 'player' ? -0.95 : 0.95;
+        hipY = 0.94 + Math.abs(Math.sin(t * 7.8)) * 0.28;
+        torsoRx = 0.12;
+        lHipX = 0;
+        rHipX = 0;
+        lKneeX = 0;
+        rKneeX = 0;
+        lShX = 0.22;
+        lShZ = -2.48;
+        rShX = 0.22;
+        rShZ = 2.48;
+        lElX = 0.22;
+        rElX = 0.22;
+      } else {
+        // Defeated keeper sits dejectedly on the goalmouth turf!
+        hipY = 0.26;
+        hipRx = -0.16;
+        torsoRx = -0.5;
+        lHipX = 1.26;
+        rHipX = 1.14;
+        lHipZ = -0.16;
+        rHipZ = 0.16;
+        lKneeX = -1.35;
+        rKneeX = -0.85;
+        lShX = 0.86;
+        lShZ = -0.3;
+        rShX = 0.86;
+        rShZ = 0.3;
+        lElX = 1.35;
+        rElX = 1.35;
+      }
+    } else if (
+      engine.keeperDiveDir &&
+      (engine.phase === 'ball_flight' || engine.phase === 'result')
+    ) {
+      dampRate = 18;
+      const p = Math.min(1, engine.keeperDiveProgress);
+      const dxTarget = engine.keeperTarget.x - engine.keeperDiveStartX;
+      const isCenterTight =
+        engine.keeperDiveDir === 'center' && Math.abs(dxTarget) < 0.72;
+      const inTurfSlide =
+        engine.phase === 'result' && engine.getPhaseTime() < 0.68;
+      const inPostRecovery =
+        engine.phase === 'result' && engine.getPhaseTime() >= 0.68;
+
+      if (inPostRecovery && engine.keeperReaction !== 'none') {
+        dampRate = 8.5;
+        if (engine.keeperReaction === 'celebrate') {
+          hipY = 0.94 + Math.abs(Math.sin(t * 7)) * 0.22;
+          torsoRx = 0.1;
+          lHipX = 0;
+          rHipX = 0;
+          lKneeX = 0;
+          rKneeX = 0;
+          lShX = 0.2;
+          lShZ = -2.42;
+          rShX = 0.2;
+          rShZ = 2.42;
+          lElX = 0.25;
+          rElX = 0.25;
+        } else {
+          hipY = 0.78;
+          torsoRx = -0.4;
+          lHipX = 0.15;
+          rHipX = 0.15;
+          lKneeX = -0.25;
+          rKneeX = -0.25;
+          lShX = 0.35;
+          lShZ = -0.35;
+          rShX = 0.35;
+          rShZ = 0.35;
+          lElX = 1.25;
+          rElX = 1.25;
+        }
+      } else if (isCenterTight) {
+        const highReach = engine.keeperTarget.y > 1.2;
+        hipY = highReach ? 0.96 + Math.sin(p * Math.PI) * 0.28 : 0.72 - p * 0.12;
+        hipRz = (dxTarget / 0.75) * 0.32 * p;
+        torsoRx = highReach ? 0.08 : -0.26;
+        lShX = 0.42;
+        rShX = 0.42;
+        lShZ = -0.55 - (highReach ? 1.85 : 0.75) * p;
+        rShZ = 0.55 + (highReach ? 1.85 : 0.75) * p;
+        lElX = 0.28;
+        rElX = 0.28;
+        lHipX = highReach ? -0.1 : 0.35;
+        rHipX = highReach ? -0.1 : 0.35;
+        lHipZ = -0.28 * p;
+        rHipZ = 0.28 * p;
+        lKneeX = highReach ? -0.22 : -0.55;
+        rKneeX = highReach ? -0.22 : -0.55;
+      } else {
+        // Any-angle directional dive (head & both gloved hands ALWAYS lead toward target corner!)
+        const tiltSign = dxTarget < 0 ? -1 : 1;
+        const hRatio = Math.max(
+          0,
+          Math.min(1, (engine.keeperTarget.y - 0.3) / 1.4)
+        );
+        const airTilt = 1.44 - hRatio * 0.36;
+        const targetTilt = inTurfSlide ? 1.48 : airTilt;
+
+        hipY = inTurfSlide
+          ? 0.26
+          : 0.84 - p * (0.48 - hRatio * 0.32);
+        hipRz = tiltSign * targetTilt * p;
+        hipRx = inTurfSlide ? 0.12 : 0.06;
+        torsoRx = -0.06;
+
+        // Lead shoulder & trailing shoulder stretch cleanly overhead toward the ball
+        lShX = 0.34 * p;
+        rShX = 0.34 * p;
+        lShZ = -0.35 - 2.38 * p;
+        rShZ = 0.35 + 2.38 * p;
+        lElX = 0.18;
+        rElX = 0.18;
+
+        // Lead leg straightens while trailing knee tucks naturally along the flight arc
+        if (tiltSign < 0) {
+          lHipX = -0.08 * p;
+          lKneeX = -0.12 * p;
+          rHipX = 0.26 * p;
+          rKneeX = -0.56 * p;
+        } else {
+          rHipX = -0.08 * p;
+          rKneeX = -0.12 * p;
+          lHipX = 0.26 * p;
+          lKneeX = -0.56 * p;
+        }
+        lHipZ = -0.08 * p;
+        rHipZ = 0.08 * p;
+      }
+    } else {
+      // Energetic Ready Crouched Stance with Subtle Lateral Sway & Raised Gloved Hands
+      const bounce = Math.abs(Math.sin(engine.keeperIdlePhase)) * 0.045;
+      const sway = Math.sin(engine.keeperIdlePhase * 0.5) * 0.06;
+      hipY = 0.85 + bounce;
+      hipRz = sway;
+      torsoRx = -0.18;
+      lHipX = 0.32;
+      rHipX = 0.32;
+      lKneeX = -0.48;
+      rKneeX = -0.48;
+      lShX = 0.48;
+      lShZ = -0.7;
+      rShX = 0.48;
+      rShZ = 0.7;
+      lElX = 0.68;
+      rElX = 0.68;
+    }
+
+    rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, hipY, dampRate, dt);
+    rig.hips.rotation.x = THREE.MathUtils.damp(rig.hips.rotation.x, hipRx, dampRate, dt);
+    rig.hips.rotation.z = THREE.MathUtils.damp(rig.hips.rotation.z, hipRz, dampRate, dt);
+    rig.torso.rotation.x = THREE.MathUtils.damp(rig.torso.rotation.x, torsoRx, dampRate, dt);
+    rig.leftShoulder.rotation.set(
+      THREE.MathUtils.damp(rig.leftShoulder.rotation.x, lShX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.leftShoulder.rotation.z, lShZ, dampRate, dt)
+    );
+    rig.rightShoulder.rotation.set(
+      THREE.MathUtils.damp(rig.rightShoulder.rotation.x, rShX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.rightShoulder.rotation.z, rShZ, dampRate, dt)
+    );
+    rig.leftElbow.rotation.x = THREE.MathUtils.damp(rig.leftElbow.rotation.x, lElX, dampRate, dt);
+    rig.rightElbow.rotation.x = THREE.MathUtils.damp(rig.rightElbow.rotation.x, rElX, dampRate, dt);
+    rig.leftHip.rotation.set(
+      THREE.MathUtils.damp(rig.leftHip.rotation.x, lHipX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.leftHip.rotation.z, lHipZ, dampRate, dt)
+    );
+    rig.rightHip.rotation.set(
+      THREE.MathUtils.damp(rig.rightHip.rotation.x, rHipX, dampRate, dt),
+      0,
+      THREE.MathUtils.damp(rig.rightHip.rotation.z, rHipZ, dampRate, dt)
+    );
+    rig.leftKnee.rotation.x = THREE.MathUtils.damp(rig.leftKnee.rotation.x, lKneeX, dampRate, dt);
+    rig.rightKnee.rotation.x = THREE.MathUtils.damp(rig.rightKnee.rotation.x, rKneeX, dampRate, dt);
+  }
+
+  private projectToScreenPct(
+    wx: number,
+    wy: number,
+    wz: number
+  ): { x: number; y: number } | null {
+    this.tempVec.set(wx, wy, wz);
+    this.tempVec.project(this.camera);
+    if (this.tempVec.z > 1) return null;
+    const x = (this.tempVec.x * 0.5 + 0.5) * 100;
+    const y = (-this.tempVec.y * 0.5 + 0.5) * 100;
+    if (x < 3 || x > 97 || y < 3 || y > 95) return null;
+    return { x, y };
+  }
+
+  public dispose() {
+    this.disposed = true;
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
+    this.envRT.dispose();
+    this.pmremGen.dispose();
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+        disposedGeos.add(mesh.geometry);
+        mesh.geometry.dispose();
+      }
+      const mat = mesh.material;
+      if (Array.isArray(mat)) {
+        mat.forEach((m) => {
+          if (!disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        });
+      } else if (mat && !disposedMats.has(mat)) {
+        disposedMats.add(mat);
+        mat.dispose();
+      }
+    });
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

@@ -1,10 +1,19 @@
-import { EGYPTIAN_CLUBS } from '../data/customization';
+import {
+  computeTakerLineup,
+  DEFAULT_PROFILE_CONSTANTS,
+  EGYPTIAN_CLUBS,
+  getEffectiveOverall,
+  WIN_MATCH_BONUS_COINS,
+} from '../data/customization';
 import {
   DiveDirection,
   EgyptianClub,
   GameMode,
   MatchHudState,
+  PlayerProfile,
+  PlayerReaction,
   ShotOutcome,
+  TakerLineupEntry,
   TurnRole,
 } from '../types/game';
 import { soundEngine } from './sound';
@@ -12,8 +21,11 @@ import { soundEngine } from './sound';
 export const GOAL_HALF_W = 3.66;
 export const GOAL_H = 2.44;
 export const GOAL_DEPTH = 1.85;
-export const PENALTY_Z = 11.0;
+export const PENALTY_Z = 8.6;
 export const BALL_RADIUS = 0.115;
+
+const DEFAULT_CAM_POS = { x: 0.0, y: 1.76, z: 12.85 };
+const DEFAULT_CAM_LOOK = { x: 0.0, y: 1.06, z: 0 };
 
 export interface Vec3 {
   x: number;
@@ -25,7 +37,11 @@ export interface NetNode {
   baseX: number;
   baseY: number;
   baseZ: number;
+  dispX: number;
+  dispY: number;
   dispZ: number;
+  velX: number;
+  velY: number;
   velZ: number;
 }
 
@@ -59,12 +75,19 @@ export interface Particle {
 }
 
 export class PenaltyEngine {
-  // Match config & club strength
+  // Match config & club/player strength
   public mode: GameMode = 'shootout';
   public playerClub: EgyptianClub = EGYPTIAN_CLUBS[EGYPTIAN_CLUBS.length - 1];
   public opponentClub: EgyptianClub = EGYPTIAN_CLUBS[0];
   public playerStrength = 0.2;
   public opponentStrength = 0.8;
+  public playerProfile: PlayerProfile = { ...DEFAULT_PROFILE_CONSTANTS };
+  public playerShotMult = 1.0;
+  public keeperSpeedMult = 1.0;
+  public fatigueSpray = 0;
+
+  public takerLineup: TakerLineupEntry[] = [];
+  public playerKickSlot = 5;
 
   public role: TurnRole = 'shoot';
   public round = 1;
@@ -81,16 +104,25 @@ export class PenaltyEngine {
   public matchWinner: 'player' | 'ai' | null = null;
   public paused = false;
 
-  // Taker info
+  // Match personal stats for awards & progression
+  public matchGoalsByPlayer = 0;
+  public matchSavesByPlayer = 0;
+  public matchBestSaveScore = 0;
+
+  // Taker & keeper HUD info
+  public registeredPlayerName = 'النبراوي';
   public activeTakerName = '';
   public activeTakerNumber = 10;
   public activeTakerSlot = 1;
   public isPlayerKickTurn = false;
+  public keeperName = '';
   private aiTeammateWaitingToRun = false;
 
-  // Turn phase
-  public phase: MatchHudState['phase'] = 'walk_up';
+  // Turn phase & stadium intro
+  public phase: MatchHudState['phase'] = 'prematch_vs';
+  public stadiumIntroStep: MatchHudState['stadiumIntroStep'] = null;
   private phaseTimer = 0;
+  private introCheerTriggered = false;
   private fadeDir: 'out' | 'in' | 'none' = 'none';
   public curtainAlpha = 0;
   private pendingActionAfterFade: (() => void) | null = null;
@@ -118,13 +150,17 @@ export class PenaltyEngine {
   private hitWoodworkThisShot = false;
   private hitGoalNetThisShot = false;
 
-  // Striker animation state
-  public strikerPos: Vec3 = { x: -0.55, y: 0, z: PENALTY_Z + 3.1 };
+  // Striker animation state (close 1-2 steps behind ball -> short left sidestep -> curved sprint -> right-foot strike)
+  public strikerPos: Vec3 = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
   public strikerProgress = 0; // 0..1 run-up, >1 follow-through
+  public strikerRunStage: 'step_back' | 'sprint' | 'kick_windup' = 'step_back';
+  public strikerStageProgress = 0; // 0..1 within current stage
+  public strikerStrikeSwing = 0; // -1 (windup) -> +1 (impact/follow-through)
   public strikerKickCycle = 0;
   public strikerHasKicked = false;
   public strikerBend = 0; // 0..1 crouch when placing ball
   public strikerFacingDir = -1; // -1 facing goal (-z)
+  public playerReaction: PlayerReaction = 'none';
   private queuedShot = {
     tx: 0,
     ty: 1.1,
@@ -140,19 +176,27 @@ export class PenaltyEngine {
   public preselectedDive: DiveDirection | null = null;
   public keeperDiveProgress = 0; // 0..1
   public keeperTarget: Vec3 = { x: 0, y: 0, z: 0.16 };
+  public keeperDiveApexY = 0;
+  private hasCustomDiveTarget = false;
   public keeperIdlePhase = 0;
+  public keeperReaction: PlayerReaction = 'none';
   private aiKeeperReactionDelay = 0.2;
   private aiKeeperReacted = false;
   private aiKeeperPlannedDive: DiveDirection = 'center';
 
-  // Net mesh (15 cols x 7 rows)
-  public netCols = 15;
-  public netRows = 7;
-  public netNodes: NetNode[] = [];
+  // Projected label screen positions (updated every frame by Stadium3DRenderer)
+  public strikerLabelPos: { x: number; y: number } | null = null;
+  public keeperLabelPos: { x: number; y: number } | null = null;
 
-  // Camera & FX (Unified main stadium view facing the goal!)
-  public cameraPos: Vec3 = { x: 0, y: 2.22, z: 16.4 };
-  public cameraLook: Vec3 = { x: 0, y: 1.05, z: 0 };
+  // High-resolution deformable net mesh (21 cols x 11 rows)
+  public netCols = 21;
+  public netRows = 11;
+  public netNodes: NetNode[] = [];
+  private chargeHudCooldown = 0;
+
+  // Camera & FX (Pulled back wide view!)
+  public cameraPos: Vec3 = { ...DEFAULT_CAM_POS };
+  public cameraLook: Vec3 = { ...DEFAULT_CAM_LOOK };
   public shakeTime = 0;
   public shakeIntensity = 0;
   public crowdExcitement = 0;
@@ -168,7 +212,9 @@ export class PenaltyEngine {
     role: TurnRole,
     matchEnded: boolean,
     winner: 'player' | 'ai' | null,
-    streak: number
+    streak: number,
+    isPlayerKick: boolean,
+    saveQuality: number
   ) => number;
   private onHudChange?: (hud: MatchHudState) => void;
   private lang: 'ar' | 'en' = 'ar';
@@ -185,6 +231,10 @@ export class PenaltyEngine {
     this.texts = texts;
   }
 
+  public getPhaseTime(): number {
+    return this.phaseTimer;
+  }
+
   public setCallbacks(
     onHudChange: (hud: MatchHudState) => void,
     onMatchRecord: (
@@ -192,7 +242,9 @@ export class PenaltyEngine {
       role: TurnRole,
       matchEnded: boolean,
       winner: 'player' | 'ai' | null,
-      streak: number
+      streak: number,
+      isPlayerKick: boolean,
+      saveQuality: number
     ) => number
   ) {
     this.onHudChange = onHudChange;
@@ -209,7 +261,11 @@ export class PenaltyEngine {
           baseX: x,
           baseY: y,
           baseZ: -GOAL_DEPTH,
+          dispX: 0,
+          dispY: 0,
           dispZ: 0,
+          velX: 0,
+          velY: 0,
           velZ: 0,
         });
       }
@@ -228,11 +284,11 @@ export class PenaltyEngine {
       '#3b82f6',
     ];
     for (let row = 0; row < 6; row++) {
-      const y = 1.6 + row * 0.72;
-      const z = -6.2 - row * 1.15;
+      const y = 1.8 + row * 0.8;
+      const z = -6.8 - row * 1.25;
       const count = 48 + row * 6;
       for (let i = 0; i < count; i++) {
-        const x = -18 + (i / (count - 1)) * 36 + (Math.random() - 0.5) * 0.4;
+        const x = -19 + (i / (count - 1)) * 38 + (Math.random() - 0.5) * 0.4;
         this.crowdDots.push({
           x,
           y,
@@ -245,10 +301,10 @@ export class PenaltyEngine {
     }
     for (const side of [-1, 1]) {
       for (let row = 0; row < 4; row++) {
-        const y = 1.6 + row * 0.7;
-        const x = side * (12.5 + row * 1.1);
+        const y = 1.8 + row * 0.78;
+        const x = side * (13.5 + row * 1.15);
         for (let i = 0; i < 18; i++) {
-          const z = -5 + i * 1.25;
+          const z = -5 + i * 1.35;
           this.crowdDots.push({
             x,
             y,
@@ -265,11 +321,28 @@ export class PenaltyEngine {
   public startNewMatch(
     mode: GameMode,
     playerClub: EgyptianClub,
-    opponentClub: EgyptianClub
+    opponentClub: EgyptianClub,
+    playerProfile: PlayerProfile = DEFAULT_PROFILE_CONSTANTS,
+    registeredPlayerName = 'النبراوي'
   ) {
     this.mode = mode;
     this.playerClub = playerClub;
     this.opponentClub = opponentClub;
+    this.playerProfile = { ...playerProfile };
+    this.registeredPlayerName = registeredPlayerName.trim() || 'النبراوي';
+
+    const effectiveOvr = getEffectiveOverall(playerProfile);
+    const fitness = Math.max(0, Math.min(100, playerProfile.fitness));
+    const fatigueFactor = fitness < 35 ? 0.82 : fitness < 60 ? 0.91 : 1.0;
+
+    this.playerShotMult =
+      (0.76 + ((playerProfile.shotPowerLevel - 40) / 59) * 0.36) *
+      fatigueFactor;
+    this.keeperSpeedMult =
+      (0.84 + ((playerProfile.staminaLevel - 40) / 59) * 0.32) *
+      (fitness < 35 ? 0.76 : fitness < 60 ? 0.89 : 1.0);
+    this.fatigueSpray = fitness < 35 ? 0.55 : fitness < 60 ? 0.24 : 0;
+
     this.playerStrength = Math.max(
       0.08,
       Math.min(1, (playerClub.rating - 60) / 35)
@@ -278,6 +351,14 @@ export class PenaltyEngine {
       0.08,
       Math.min(1, (opponentClub.rating - 60) / 35)
     );
+
+    this.takerLineup = computeTakerLineup(
+      playerClub,
+      effectiveOvr,
+      this.registeredPlayerName
+    );
+    this.playerKickSlot =
+      this.takerLineup.find((e) => e.isPlayer)?.slot ?? 5;
 
     this.role = 'shoot';
     this.round = 1;
@@ -291,12 +372,77 @@ export class PenaltyEngine {
     this.isSuddenDeath = false;
     this.matchWinner = null;
     this.paused = false;
-    this.curtainAlpha = 1;
-    this.fadeDir = 'in';
-    this.resetTurnEntities();
+
+    this.matchGoalsByPlayer = 0;
+    this.matchSavesByPlayer = 0;
+    this.matchBestSaveScore = 0;
+
+    this.curtainAlpha = 0;
+    this.fadeDir = 'none';
+
+    this.resolveTurnTaker();
+    this.resetTurnStateOnly();
+
+    // Start with Club vs Club presentation -> Lineups -> Cinematic Stadium Intro!
+    this.phase = 'prematch_vs';
+    this.stadiumIntroStep = null;
+    this.phaseTimer = 0;
+    this.introCheerTriggered = false;
+    this.crowdExcitement = 0.5;
+    this.strikerPos = { x: -0.45, y: 0, z: 21.6 };
+    this.ballCarried = true;
+    this.updateCarriedBallPos();
+    this.cameraPos = { x: -1.1, y: 2.35, z: -1.75 };
+    this.cameraLook = { x: 0.15, y: 1.7, z: 12.0 };
+    this.banner = null;
+
     this.emitHud();
-    soundEngine.startStadiumAmbience();
+    soundEngine.startStadiumAmbience('match');
+  }
+
+  public advancePrematch() {
+    if (this.phase === 'prematch_vs') {
+      soundEngine.playClick();
+      this.phase = 'prematch_lineups';
+      this.phaseTimer = 0;
+      this.emitHud();
+    } else if (this.phase === 'prematch_lineups') {
+      soundEngine.playClick();
+      this.startStadiumEntrance();
+    }
+  }
+
+  public startStadiumEntrance() {
+    this.phase = 'stadium_intro';
+    this.stadiumIntroStep = 'drone';
+    this.phaseTimer = 0;
+    this.introCheerTriggered = false;
+    this.crowdExcitement = 0.9;
+    this.curtainAlpha = 0.95;
+    this.fadeDir = 'in';
+    this.strikerPos = { x: -0.45, y: 0, z: 21.6 };
+    this.ballCarried = true;
+    this.updateCarriedBallPos();
+    this.cameraPos = { x: -1.1, y: 2.35, z: -1.75 };
+    this.cameraLook = { x: 0.15, y: 1.7, z: 12.0 };
+    this.banner = null;
+    this.emitHud();
+    soundEngine.playCrowdCheerBurst(1.0);
+  }
+
+  public skipStadiumIntro() {
+    if (this.phase !== 'stadium_intro') return;
+    soundEngine.playClick();
     soundEngine.playWhistle();
+    this.ballCarried = false;
+    this.strikerBend = 0;
+    this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
+    this.strikerPos = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
+    this.stadiumIntroStep = null;
+    this.curtainAlpha = 0.85;
+    this.fadeDir = 'in';
+    this.resetCamera();
+    this.enterTurnIntro();
   }
 
   private resolveTurnTaker() {
@@ -304,22 +450,33 @@ export class PenaltyEngine {
     this.activeTakerSlot = slot;
 
     if (this.role === 'shoot') {
-      if (this.mode === 'streak' || this.round >= 5) {
-        // 5th taker (or sudden death / streak) is ALWAYS the Player!
+      if (this.mode === 'streak' || this.round > 5) {
+        // Streak & Sudden Death use the player directly
         this.isPlayerKickTurn = true;
-        this.activeTakerName =
-          this.texts.fifthTakerYou ||
-          (this.lang === 'ar' ? 'أنت (المسدد 5)' : 'You (Taker #5)');
+        this.activeTakerName = this.registeredPlayerName;
         this.activeTakerNumber = 10;
       } else {
-        // Rounds 1..4: Club's 4 top AI stars take the kicks in order
-        this.isPlayerKickTurn = false;
-        const star =
-          this.playerClub.stars[(slot - 1) % this.playerClub.stars.length];
-        this.activeTakerName =
-          this.lang === 'ar' ? star.nameAr : star.nameEn;
-        this.activeTakerNumber = star.number;
+        const entry =
+          this.takerLineup[slot - 1] ||
+          this.takerLineup[this.takerLineup.length - 1];
+        if (entry && entry.isPlayer) {
+          this.isPlayerKickTurn = true;
+          this.activeTakerName = this.registeredPlayerName;
+          this.activeTakerNumber = 10;
+        } else {
+          this.isPlayerKickTurn = false;
+          this.activeTakerName = entry
+            ? this.lang === 'ar'
+              ? entry.nameAr
+              : entry.nameEn
+            : this.playerClub.shortAr;
+          this.activeTakerNumber = entry?.number ?? 9;
+        }
       }
+      this.keeperName =
+        this.lang === 'ar'
+          ? `حارس ${this.opponentClub.shortAr}`
+          : `${this.opponentClub.shortEn} GK`;
     } else {
       this.isPlayerKickTurn = false;
       if (slot <= 4) {
@@ -335,11 +492,14 @@ export class PenaltyEngine {
             : `${this.opponentClub.shortEn} Captain`;
         this.activeTakerNumber = 10;
       }
+      this.keeperName =
+        this.lang === 'ar'
+          ? `أنت (حارس ${this.playerClub.shortAr})`
+          : `You (${this.playerClub.shortEn} GK)`;
     }
   }
 
-  private resetTurnEntities() {
-    this.resolveTurnTaker();
+  private resetTurnStateOnly() {
     this.phaseTimer = 0;
     this.banner = null;
     this.isCharging = false;
@@ -362,10 +522,14 @@ export class PenaltyEngine {
     this.hitGoalNetThisShot = false;
 
     this.strikerProgress = 0;
+    this.strikerRunStage = 'step_back';
+    this.strikerStageProgress = 0;
+    this.strikerStrikeSwing = 0;
     this.strikerKickCycle = 0;
     this.strikerHasKicked = false;
     this.strikerBend = 0;
     this.strikerFacingDir = -1;
+    this.playerReaction = 'none';
 
     this.keeperBaseX = 0;
     this.keeperDiveStartX = 0;
@@ -374,15 +538,22 @@ export class PenaltyEngine {
     this.preselectedDive = null;
     this.keeperDiveProgress = 0;
     this.keeperTarget = { x: 0, y: 0, z: 0.16 };
+    this.keeperDiveApexY = 0;
+    this.hasCustomDiveTarget = false;
     this.aiKeeperReacted = false;
+    this.keeperReaction = 'none';
 
     for (const n of this.netNodes) {
+      n.dispX = 0;
+      n.dispY = 0;
       n.dispZ = 0;
+      n.velX = 0;
+      n.velY = 0;
       n.velZ = 0;
     }
+  }
 
-    this.resetCamera();
-
+  private enterTurnIntro() {
     const activeClub =
       this.role === 'shoot' ? this.playerClub : this.opponentClub;
     const clubName =
@@ -390,17 +561,6 @@ export class PenaltyEngine {
     const turnClubPrefix =
       this.texts.turnNowClub ||
       (this.lang === 'ar' ? 'الدور الآن على فريق' : 'Now Shooting:');
-
-    if (this.role === 'shoot') {
-      this.ballCarried = true;
-      this.strikerPos = { x: -1.75, y: 0, z: PENALTY_Z + 4.1 };
-      this.updateCarriedBallPos();
-    } else {
-      this.ballCarried = false;
-      this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
-      this.strikerPos = { x: -0.55, y: 0, z: PENALTY_Z + 3.1 };
-      this.prepareOpponentShot();
-    }
 
     const isMyTeam = this.role === 'shoot';
     const teamTag = isMyTeam
@@ -411,7 +571,6 @@ export class PenaltyEngine {
       ? '(الخصم)'
       : '(Opponent)';
 
-    // Dedicated readable pause (~2.1s) before every kick so user sees which club shoots now
     this.phase = 'turn_intro';
     this.phaseTimer = 0;
     this.banner = {
@@ -421,32 +580,55 @@ export class PenaltyEngine {
           ? this.isPlayerKickTurn
             ? this.texts.yourTurnFifth ||
               (this.lang === 'ar'
-                ? 'المسدد الخامس — دورك الآن!'
-                : '5th Taker — Your Turn!')
+                ? `ترتيبك #${this.activeTakerSlot} — دورك الآن للتسديد!`
+                : `Order #${this.activeTakerSlot} — Your Turn!`)
             : `#${this.activeTakerNumber} ${this.activeTakerName} (${this.activeTakerSlot}/5)`
           : this.lang === 'ar'
-          ? `#${this.activeTakerNumber} ${this.activeTakerName} يستعد للتسديد · استعد للتصدي`
-          : `#${this.activeTakerNumber} ${this.activeTakerName} stepping up · Get ready to save`,
+          ? `#${this.activeTakerNumber} ${this.activeTakerName} يستعد للتسديد · اختر الزاوية واضغط أنا جاهز`
+          : `#${this.activeTakerNumber} ${this.activeTakerName} stepping up · Pick corner & tap Ready`,
       tone: isMyTeam ? 'blue' : 'red',
     };
+    soundEngine.announceTaker(this.activeTakerName, clubName, this.lang);
+    this.emitHud();
+  }
+
+  private resetTurnEntities() {
+    this.resolveTurnTaker();
+    this.resetTurnStateOnly();
+    this.stadiumIntroStep = null;
+
+    if (this.role === 'shoot') {
+      this.ballCarried = true;
+      this.strikerPos = { x: -0.45, y: 0, z: 21.6 };
+      this.updateCarriedBallPos();
+      this.cameraPos = { x: 0, y: 2.95, z: 26.8 };
+      this.cameraLook = { x: 0, y: 1.05, z: 10.0 };
+    } else {
+      this.resetCamera();
+      this.ballCarried = false;
+      this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
+      this.strikerPos = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
+      this.prepareOpponentShot();
+    }
+
+    this.enterTurnIntro();
   }
 
   private updateCarriedBallPos() {
+    // Centered cleanly in front of chest so both hands visibly cradle the ball
     this.ballPos = {
-      x: this.strikerPos.x + 0.32,
-      y: 0.94 - this.strikerBend * 0.5,
-      z: this.strikerPos.z - 0.12,
+      x: this.strikerPos.x,
+      y: 0.98 - this.strikerBend * 0.52,
+      z: this.strikerPos.z - 0.34,
     };
   }
 
   private resetCamera() {
-    // Same main stadium camera facing the goal in BOTH shoot and save roles!
-    this.cameraPos = { x: 0, y: 2.22, z: 16.4 };
-    this.cameraLook = { x: 0, y: 1.05, z: 0 };
+    this.cameraPos = { ...DEFAULT_CAM_POS };
+    this.cameraLook = { ...DEFAULT_CAM_LOOK };
   }
 
   private prepareOpponentShot() {
-    // Opponent shot precision & power scale strictly with opponent club rating!
     const s = this.opponentStrength; // ~0.08 .. 0.92
     const zones = [
       { x: -3.05, y: 0.52 },
@@ -458,11 +640,10 @@ export class PenaltyEngine {
       { x: 1.75, y: 0.65 },
     ];
     const pick = zones[Math.floor(Math.random() * zones.length)];
-    const spread = 0.62 - s * 0.42; // weaker clubs 0.58, top clubs 0.23
+    const spread = 0.62 - s * 0.42;
     let tx = pick.x + (Math.random() - 0.5) * spread;
     let ty = Math.max(0.24, pick.y + (Math.random() - 0.5) * spread);
 
-    // Lower-rated clubs have higher chance of dragging a penalty wide/high
     const missChance = Math.max(0.04, 0.22 - s * 0.18);
     if (Math.random() < missChance) {
       tx = (Math.random() < 0.5 ? -1 : 1) * (GOAL_HALF_W + 0.48);
@@ -475,7 +656,6 @@ export class PenaltyEngine {
   }
 
   private prepareAiTeammateShot() {
-    // AI star teammate (Rounds 1..4) shoots based on player club's star strength
     const s = this.playerStrength;
     const zones = [
       { x: -2.95, y: 0.55 },
@@ -533,6 +713,18 @@ export class PenaltyEngine {
     this.aimY = Math.max(0.18, Math.min(3.1, this.aimY + dy));
   }
 
+  public setAimTarget(x: number, y: number) {
+    if (
+      this.role !== 'shoot' ||
+      !this.isPlayerKickTurn ||
+      (this.phase !== 'aiming' && this.phase !== 'charging')
+    ) {
+      return;
+    }
+    this.aimX = Math.max(-4.15, Math.min(4.15, x));
+    this.aimY = Math.max(0.18, Math.min(3.1, y));
+  }
+
   public moveKeeperLateral(dx: number) {
     if (this.role !== 'save' || this.paused) return;
     if (this.phase !== 'aiming' && this.phase !== 'running') return;
@@ -568,7 +760,7 @@ export class PenaltyEngine {
     }
     this.isCharging = false;
 
-    const spinY = -this.aimX * 1.9;
+    const spinY = -this.aimX * 1.95 - 0.35;
     this.queuedShot = {
       tx: this.aimX,
       ty: this.aimY,
@@ -581,15 +773,17 @@ export class PenaltyEngine {
     this.phase = 'running';
     this.phaseTimer = 0;
     this.strikerProgress = 0;
+    this.strikerRunStage = 'step_back';
+    this.strikerStageProgress = 0;
+    this.strikerStrikeSwing = 0;
     this.strikerHasKicked = false;
     this.emitHud();
   }
 
   private planAiKeeperDive(tx: number, ty: number) {
-    // AI Keeper difficulty scales with opponent club rating!
     const s = this.opponentStrength; // 0.08..0.92
-    const smartChance = 0.28 + s * 0.54; // ~0.32 for weak club, ~0.78 for Al Ahly/Zamalek
-    const reaction = 0.28 - s * 0.2; // ~0.26s weak, ~0.09s top club
+    const smartChance = 0.28 + s * 0.54;
+    const reaction = 0.24 - s * 0.16;
     this.aiKeeperReactionDelay = reaction;
     this.aiKeeperReacted = false;
 
@@ -619,6 +813,7 @@ export class PenaltyEngine {
     if (this.role !== 'save' || this.paused) return;
     soundEngine.unlock();
     soundEngine.playClick();
+    this.hasCustomDiveTarget = false;
     if (this.phase === 'aiming') {
       this.preselectedDive = dir;
       this.emitHud();
@@ -640,6 +835,9 @@ export class PenaltyEngine {
     this.phase = 'running';
     this.phaseTimer = 0;
     this.strikerProgress = 0;
+    this.strikerRunStage = 'step_back';
+    this.strikerStageProgress = 0;
+    this.strikerStrikeSwing = 0;
     this.strikerHasKicked = false;
     this.emitHud();
   }
@@ -656,32 +854,91 @@ export class PenaltyEngine {
     if (this.keeperDiveDir) return;
 
     soundEngine.unlock();
+    this.hasCustomDiveTarget = false;
     this.preselectedDive = dir;
     this.applyKeeperDive(dir);
     this.emitHud();
   }
 
-  private applyKeeperDive(dir: DiveDirection) {
+  public triggerCustomKeeperDive(goalX: number, goalY: number) {
+    if (this.role !== 'save' || this.paused) return;
+    const clampedX = Math.max(-3.15, Math.min(3.15, goalX));
+    const clampedY = Math.max(0.2, Math.min(2.25, goalY));
+    let mappedDir: DiveDirection = 'center';
+    if (clampedX < -0.95) {
+      mappedDir = clampedY > 1.25 ? 'left-high' : 'left-low';
+    } else if (clampedX > 0.95) {
+      mappedDir = clampedY > 1.25 ? 'right-high' : 'right-low';
+    } else {
+      mappedDir = 'center';
+    }
+
+    if (this.phase === 'aiming') {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      this.preselectedDive = mappedDir;
+      this.hasCustomDiveTarget = true;
+      this.keeperTarget = {
+        x: clampedX * 0.9,
+        y: clampedY,
+        z: 0.2,
+      };
+      this.emitHud();
+      return;
+    }
+    if (this.phase !== 'running' && this.phase !== 'ball_flight') return;
+    if (this.keeperDiveDir) return;
+
+    soundEngine.unlock();
+    this.hasCustomDiveTarget = true;
+    this.preselectedDive = mappedDir;
+    this.applyKeeperDive(mappedDir, {
+      x: clampedX * 0.9,
+      y: clampedY,
+    });
+    this.emitHud();
+  }
+
+  private applyKeeperDive(
+    dir: DiveDirection,
+    customTarget?: { x: number; y: number }
+  ) {
     this.keeperDiveDir = dir;
     this.keeperDiveProgress = 0;
     this.keeperDiveStartX = this.keeperPos.x;
 
-    // Unified camera faces the goal (-z) in BOTH roles: screen-left is -x, screen-right is +x!
+    if (customTarget) {
+      const targetX = Math.max(-2.95, Math.min(2.95, customTarget.x));
+      const targetY = Math.max(0.22, Math.min(1.65, customTarget.y));
+      this.keeperTarget = { x: targetX, y: targetY, z: 0.2 };
+      this.keeperDiveApexY =
+        Math.abs(targetX - this.keeperDiveStartX) < 0.75
+          ? Math.max(0.22, targetY * 0.42)
+          : Math.max(0.24, Math.min(1.05, (targetY - 0.35) * 0.68));
+      return;
+    }
+
+    // Realistic grounded athletic dive targets & apex arcs
     switch (dir) {
       case 'left-high':
-        this.keeperTarget = { x: -2.75, y: 1.58, z: 0.18 };
+        this.keeperTarget = { x: -2.66, y: 1.58, z: 0.2 };
+        this.keeperDiveApexY = 0.92;
         break;
       case 'left-low':
-        this.keeperTarget = { x: -2.85, y: 0.45, z: 0.18 };
+        this.keeperTarget = { x: -2.84, y: 0.38, z: 0.2 };
+        this.keeperDiveApexY = 0.26;
         break;
       case 'center':
-        this.keeperTarget = { x: this.keeperBaseX * 0.35, y: 1.15, z: 0.25 };
+        this.keeperTarget = { x: this.keeperBaseX * 0.25, y: 0.88, z: 0.24 };
+        this.keeperDiveApexY = 0.36;
         break;
       case 'right-low':
-        this.keeperTarget = { x: 2.85, y: 0.45, z: 0.18 };
+        this.keeperTarget = { x: 2.84, y: 0.38, z: 0.2 };
+        this.keeperDiveApexY = 0.26;
         break;
       case 'right-high':
-        this.keeperTarget = { x: 2.75, y: 1.58, z: 0.18 };
+        this.keeperTarget = { x: 2.66, y: 1.58, z: 0.2 };
+        this.keeperDiveApexY = 0.92;
         break;
     }
   }
@@ -690,14 +947,21 @@ export class PenaltyEngine {
     const { tx, ty, power, spinY } = this.queuedShot;
     this.strikerHasKicked = true;
 
-    const speed = 21 + power * 14.5;
+    const powerScale =
+      this.role === 'shoot' && this.isPlayerKickTurn ? this.playerShotMult : 1;
+    const speed = (22 + power * 15.0) * powerScale;
     let targetX = tx;
     let targetY = ty;
 
+    if (this.role === 'shoot' && this.isPlayerKickTurn && this.fatigueSpray > 0) {
+      targetX += (Math.random() - 0.5) * this.fatigueSpray;
+      targetY += (Math.random() - 0.5) * this.fatigueSpray * 0.65;
+    }
+
     if (power > 0.85) {
       const over = (power - 0.85) / 0.15;
-      targetY += over * 1.55;
-      targetX += (Math.random() - 0.5) * over * 1.1;
+      targetY += over * 1.45;
+      targetX += (Math.random() - 0.5) * over * 0.95;
     }
 
     const dx = targetX - this.ballPos.x;
@@ -707,7 +971,7 @@ export class PenaltyEngine {
     const tFlight = dist / speed;
 
     const g = 9.81;
-    const magnusFactor = 0.048;
+    const magnusFactor = 0.052;
     const curveShift =
       0.5 * magnusFactor * spinY * (-dz / tFlight) * tFlight * tFlight;
 
@@ -718,9 +982,9 @@ export class PenaltyEngine {
     };
 
     this.ballSpin = {
-      x: -14 - power * 10,
-      y: spinY * 3.2,
-      z: -this.ballVel.x * 1.4,
+      x: -15 - power * 11,
+      y: spinY * 3.3,
+      z: -this.ballVel.x * 1.45,
     };
 
     this.phase = 'ball_flight';
@@ -732,21 +996,26 @@ export class PenaltyEngine {
       this.preselectedDive &&
       !this.keeperDiveDir
     ) {
-      this.applyKeeperDive(this.preselectedDive);
+      this.applyKeeperDive(
+        this.preselectedDive,
+        this.hasCustomDiveTarget
+          ? { x: this.keeperTarget.x, y: this.keeperTarget.y }
+          : undefined
+      );
     }
 
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 10; i++) {
       this.particles.push({
         x: this.ballPos.x + (Math.random() - 0.5) * 0.25,
         y: 0.04,
         z: this.ballPos.z,
-        vx: (Math.random() - 0.5) * 2.2,
-        vy: 1.0 + Math.random() * 1.8,
-        vz: (Math.random() - 0.5) * 1.5,
+        vx: (Math.random() - 0.5) * 2.4,
+        vy: 1.0 + Math.random() * 1.9,
+        vz: (Math.random() - 0.5) * 1.6,
         color: '#2e7d32',
         size: 3 + Math.random() * 3,
         life: 0,
-        maxLife: 0.45,
+        maxLife: 0.48,
       });
     }
   }
@@ -761,14 +1030,14 @@ export class PenaltyEngine {
     }
 
     const power = this.phase === 'charging' ? this.power : 0.7;
-    const spinY = -this.aimX * 1.9;
-    const speed = 21 + power * 14.5;
+    const spinY = -this.aimX * 1.95 - 0.35;
+    const speed = (22 + power * 15.0) * this.playerShotMult;
 
     let targetX = this.aimX;
     let targetY = this.aimY;
     if (power > 0.85) {
       const over = (power - 0.85) / 0.15;
-      targetY += over * 1.55;
+      targetY += over * 1.45;
     }
 
     const dx = targetX - this.ballPos.x;
@@ -777,7 +1046,7 @@ export class PenaltyEngine {
     const dist = Math.hypot(dx, dy, dz);
     const tFlight = dist / speed;
     const g = 9.81;
-    const magnusFactor = 0.048;
+    const magnusFactor = 0.052;
     const curveShift =
       0.5 * magnusFactor * spinY * (-dz / tFlight) * tFlight * tFlight;
 
@@ -808,43 +1077,94 @@ export class PenaltyEngine {
 
     this.crowdTime += clampedDt;
     this.keeperIdlePhase += clampedDt * 5.2;
-    this.crowdExcitement = Math.max(0, this.crowdExcitement - clampedDt * 0.45);
+    this.crowdExcitement = Math.max(
+      this.phase === 'stadium_intro' ? 0.65 : 0,
+      this.crowdExcitement - clampedDt * 0.42
+    );
 
     if (Math.random() < clampedDt * 2.2) {
       const dot =
         this.crowdDots[Math.floor(Math.random() * this.crowdDots.length)];
-      if (dot) {
+      if (dot && this.flashes.length < 18) {
         this.flashes.push({ x: dot.x, y: dot.y, z: dot.z, life: 0.18 });
       }
     }
-    this.flashes = this.flashes
-      .map((f) => ({ ...f, life: f.life - clampedDt }))
-      .filter((f) => f.life > 0);
+    for (let i = this.flashes.length - 1; i >= 0; i--) {
+      this.flashes[i].life -= clampedDt;
+      if (this.flashes[i].life <= 0) {
+        this.flashes[i] = this.flashes[this.flashes.length - 1];
+        this.flashes.pop();
+      }
+    }
 
-    this.particles = this.particles
-      .map((p) => ({
-        ...p,
-        x: p.x + p.vx * clampedDt,
-        y: Math.max(0.02, p.y + p.vy * clampedDt),
-        z: p.z + p.vz * clampedDt,
-        vy: p.vy - 9.8 * clampedDt,
-        life: p.life + clampedDt,
-      }))
-      .filter((p) => p.life < p.maxLife);
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.x += p.vx * clampedDt;
+      p.y = Math.max(0.02, p.y + p.vy * clampedDt);
+      p.z += p.vz * clampedDt;
+      p.vy -= 9.8 * clampedDt;
+      p.life += clampedDt;
+      if (p.life >= p.maxLife) {
+        this.particles[i] = this.particles[this.particles.length - 1];
+        this.particles.pop();
+      }
+    }
 
     if (this.shakeTime > 0) {
       this.shakeTime = Math.max(0, this.shakeTime - clampedDt);
     }
 
-    for (const node of this.netNodes) {
-      const spring = -28 * node.dispZ - 6.2 * node.velZ;
-      node.velZ += spring * clampedDt;
-      node.dispZ += node.velZ * clampedDt;
+    // High-impact elastic spring + 2D neighbor wave ripple propagation for dramatic goal net animation
+    for (let r = 0; r < this.netRows; r++) {
+      for (let c = 0; c < this.netCols; c++) {
+        const node = this.netNodes[r * this.netCols + c];
+        const edgeStiffness =
+          r === 0
+            ? 22
+            : r === this.netRows - 1 || c === 0 || c === this.netCols - 1
+            ? 13
+            : 6.8;
+        const damping = 2.25;
+
+        // Neighbor wave coupling
+        let sumZ = 0;
+        let count = 0;
+        if (r > 0) {
+          sumZ += this.netNodes[(r - 1) * this.netCols + c].dispZ;
+          count++;
+        }
+        if (r < this.netRows - 1) {
+          sumZ += this.netNodes[(r + 1) * this.netCols + c].dispZ;
+          count++;
+        }
+        if (c > 0) {
+          sumZ += this.netNodes[r * this.netCols + (c - 1)].dispZ;
+          count++;
+        }
+        if (c < this.netCols - 1) {
+          sumZ += this.netNodes[r * this.netCols + (c + 1)].dispZ;
+          count++;
+        }
+        const avgNeighborZ = count > 0 ? sumZ / count : node.dispZ;
+        const rippleForce = (avgNeighborZ - node.dispZ) * 62;
+
+        const az = -edgeStiffness * node.dispZ - damping * node.velZ + rippleForce;
+        const ax = -11 * node.dispX - 2.8 * node.velX;
+        const ay = -11 * node.dispY - 2.8 * node.velY;
+
+        node.velZ += az * clampedDt;
+        node.velX += ax * clampedDt;
+        node.velY += ay * clampedDt;
+
+        node.dispZ = Math.max(-2.15, Math.min(0.72, node.dispZ + node.velZ * clampedDt));
+        node.dispX = Math.max(-0.64, Math.min(0.64, node.dispX + node.velX * clampedDt));
+        node.dispY = Math.max(-0.52, Math.min(0.52, node.dispY + node.velY * clampedDt));
+      }
     }
 
-    // Fade-to-black curtain transition
+    // Fade-to-black curtain transition (gradual smooth cinema dip)
     if (this.fadeDir === 'out') {
-      this.curtainAlpha = Math.min(1, this.curtainAlpha + clampedDt * 3.1);
+      this.curtainAlpha = Math.min(1, this.curtainAlpha + clampedDt * 2.35);
       if (this.curtainAlpha >= 1) {
         this.fadeDir = 'in';
         if (this.pendingActionAfterFade) {
@@ -853,35 +1173,197 @@ export class PenaltyEngine {
         }
       }
     } else if (this.fadeDir === 'in') {
-      this.curtainAlpha = Math.max(0, this.curtainAlpha - clampedDt * 3.1);
+      this.curtainAlpha = Math.max(0, this.curtainAlpha - clampedDt * 2.35);
       if (this.curtainAlpha <= 0) {
         this.fadeDir = 'none';
       }
     }
 
-    // Phase 0: Readable Turn Intro Pause (~2.1s) announcing which club shoots now
+    // PRE-MATCH CLUB VS CLUB & SQUAD LINEUPS SCREENS
+    if (this.phase === 'prematch_vs') {
+      this.phaseTimer += clampedDt;
+      if (this.phaseTimer >= 2.2) {
+        this.phase = 'prematch_lineups';
+        this.phaseTimer = 0;
+        this.emitHud();
+      }
+      return;
+    }
+    if (this.phase === 'prematch_lineups') {
+      this.phaseTimer += clampedDt;
+      if (this.phaseTimer >= 3.6) {
+        this.startStadiumEntrance();
+      }
+      return;
+    }
+
+    // UNHURRIED CINEMATIC STADIUM ENTRANCE (~10.2s): Dynamic Colorful Stadium Drone -> Spaced Midfield Lineup -> Both-Hands Ball Walk & Spot -> Fade Black -> Night Shooting View
+    if (this.phase === 'stadium_intro') {
+      this.phaseTimer += clampedDt;
+      const tTotal = this.phaseTimer;
+
+      if (tTotal < 4.0) {
+        if (this.stadiumIntroStep !== 'drone') {
+          this.stadiumIntroStep = 'drone';
+          this.emitHud();
+        }
+        const k = tTotal / 4.0;
+        const ease = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+        if (k < 0.48) {
+          const k1 = k / 0.48;
+          const e1 = k1 * k1 * (3 - 2 * k1);
+          this.cameraPos = {
+            x: -1.1 - 11.4 * e1,
+            y: 2.35 + 6.2 * e1,
+            z: -1.75 + 11.0 * e1,
+          };
+          this.cameraLook = {
+            x: 0.15 - 2.4 * e1,
+            y: 1.7 + 4.4 * e1,
+            z: 12.0 - 22.0 * e1,
+          };
+        } else {
+          const k2 = (k - 0.48) / 0.52;
+          const e2 = k2 * k2 * (3 - 2 * k2);
+          this.cameraPos = {
+            x: -12.5 + 21.5 * e2,
+            y: 8.55 + 1.35 * Math.sin(e2 * Math.PI),
+            z: 9.25 + 8.75 * e2,
+          };
+          this.cameraLook = {
+            x: -2.25 + 2.25 * e2,
+            y: 6.1 - 2.4 * e2,
+            z: -10.0 + 18.0 * e2,
+          };
+        }
+        void ease;
+      } else if (tTotal < 6.8) {
+        if (this.stadiumIntroStep !== 'midfield') {
+          this.stadiumIntroStep = 'midfield';
+          this.emitHud();
+        }
+        const k = (tTotal - 4.0) / 2.8;
+        const ease = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+        this.cameraPos = {
+          x: 9.0 - 9.0 * ease,
+          y: 8.55 - 5.55 * ease,
+          z: 18.0 + 9.2 * ease,
+        };
+        this.cameraLook = {
+          x: 0,
+          y: 3.7 - 2.55 * ease,
+          z: 8.0 + 13.0 * ease,
+        };
+      } else if (tTotal < 10.2) {
+        if (this.stadiumIntroStep !== 'pickup') {
+          this.stadiumIntroStep = 'pickup';
+          if (!this.introCheerTriggered) {
+            this.introCheerTriggered = true;
+            soundEngine.playWhistle();
+          }
+          this.emitHud();
+        }
+        const k = (tTotal - 6.8) / 3.4;
+        const ease = 1 - Math.pow(1 - k, 2.0);
+
+        this.cameraPos = {
+          x: DEFAULT_CAM_POS.x * ease,
+          y: 3.0 + (DEFAULT_CAM_POS.y - 3.0) * ease,
+          z: 27.2 + (DEFAULT_CAM_POS.z - 27.2) * ease,
+        };
+        this.cameraLook = {
+          x: DEFAULT_CAM_LOOK.x * ease,
+          y: 1.15 + (DEFAULT_CAM_LOOK.y - 1.15) * ease,
+          z: 21.0 + (DEFAULT_CAM_LOOK.z - 21.0) * ease,
+        };
+
+        if (k < 0.56) {
+          const wk = k / 0.56;
+          this.strikerKickCycle += clampedDt * 6.4;
+          this.strikerPos = {
+            x: -0.45 + (-0.14 + 0.45) * wk,
+            y: 0,
+            z: 21.6 + (PENALTY_Z + 0.42 - 21.6) * wk,
+          };
+          this.ballCarried = true;
+          this.strikerBend = 0;
+          this.updateCarriedBallPos();
+        } else if (k < 0.78) {
+          const bk = (k - 0.56) / 0.22;
+          this.strikerBend = Math.sin(bk * Math.PI);
+          this.ballCarried = bk < 0.55;
+          if (this.ballCarried) {
+            this.ballPos = {
+              x: -0.05 * (1 - bk),
+              y: 0.72 * (1 - bk) + BALL_RADIUS * bk,
+              z: PENALTY_Z + 0.08 * (1 - bk),
+            };
+          } else {
+            this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
+          }
+        } else {
+          const rk = (k - 0.78) / 0.22;
+          this.strikerBend = 0;
+          this.ballCarried = false;
+          this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
+          this.strikerKickCycle += clampedDt * 5.6;
+          this.strikerPos = {
+            x: -0.14 + (-0.32 - -0.14) * rk,
+            y: 0,
+            z: PENALTY_Z + 0.42 + (1.38 - 0.42) * rk,
+          };
+        }
+      } else if (this.fadeDir === 'none') {
+        this.strikerBend = 0;
+        this.ballCarried = false;
+        this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
+        this.strikerPos = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
+        this.phase = 'fading';
+        this.fadeDir = 'out';
+        this.pendingActionAfterFade = () => {
+          this.stadiumIntroStep = null;
+          this.resetCamera();
+          this.enterTurnIntro();
+        };
+      }
+      return;
+    }
+
+    // Phase 0: Readable Turn Intro Pause (~1.9s) announcing which club & player shoots now
     if (this.phase === 'turn_intro') {
       this.phaseTimer += clampedDt;
-      if (this.phaseTimer >= 2.1) {
+      if (this.phaseTimer >= 1.9) {
         this.banner = null;
         this.phaseTimer = 0;
-        this.phase = this.role === 'shoot' ? 'walk_up' : 'aiming';
+        if (
+          this.role === 'shoot' &&
+          this.round === 1 &&
+          !this.ballCarried
+        ) {
+          this.phase = 'aiming';
+          if (!this.isPlayerKickTurn) {
+            this.prepareAiTeammateShot();
+            this.aiTeammateWaitingToRun = true;
+          }
+        } else {
+          this.phase = this.role === 'shoot' ? 'walk_up' : 'aiming';
+        }
         this.emitHud();
       }
       return;
     }
 
-    // Phase 1: Automatic Walk-up carrying the ball toward the penalty spot
+    // Phase 1: Long dramatic walk-up from the 4 waiting teammates in midfield up to the penalty box
     if (this.phase === 'walk_up') {
-      const walkDuration = this.isPlayerKickTurn ? 1.35 : 0.72;
+      const walkDuration = this.isPlayerKickTurn ? 2.5 : 1.6;
       this.phaseTimer += clampedDt;
       const t = Math.min(1, this.phaseTimer / walkDuration);
-      this.strikerKickCycle += clampedDt * 7.8;
+      this.strikerKickCycle += clampedDt * 7.2;
 
-      const startX = -1.75;
-      const startZ = PENALTY_Z + 4.1;
-      const spotApproachX = -0.22;
-      const spotApproachZ = PENALTY_Z + 0.36;
+      const startX = -0.45;
+      const startZ = 21.6;
+      const spotApproachX = -0.14;
+      const spotApproachZ = PENALTY_Z + 0.42;
       const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 
       this.strikerPos = {
@@ -893,42 +1375,53 @@ export class PenaltyEngine {
       this.strikerBend = 0;
       this.updateCarriedBallPos();
 
+      // Smoothly glide camera with the player as he walks from midfield into 2.5D penalty view
+      this.cameraPos = {
+        x: DEFAULT_CAM_POS.x * ease,
+        y: 2.95 + (DEFAULT_CAM_POS.y - 2.95) * ease,
+        z: 26.8 + (DEFAULT_CAM_POS.z - 26.8) * ease,
+      };
+      this.cameraLook = {
+        x: DEFAULT_CAM_LOOK.x * ease,
+        y: 1.05 + (DEFAULT_CAM_LOOK.y - 1.05) * ease,
+        z: 10.0 + (DEFAULT_CAM_LOOK.z - 10.0) * ease,
+      };
+
       if (t >= 1) {
         this.phase = 'place_ball';
         this.phaseTimer = 0;
         this.banner = null;
+        this.resetCamera();
         this.emitHud();
       }
     }
 
-    // Phase 2: Bend down, set ball on penalty spot, then step back to kick stance
+    // Phase 2: Bend down, set ball on penalty spot, then step back left-of-ball to right-foot stance
     if (this.phase === 'place_ball') {
-      const placeDuration = this.isPlayerKickTurn ? 0.85 : 0.45;
+      const placeDuration = this.isPlayerKickTurn ? 0.85 : 0.48;
       this.phaseTimer += clampedDt;
       const t = Math.min(1, this.phaseTimer / placeDuration);
 
       if (t < 0.48) {
-        // Crouch down & lower ball onto the spot
         const k = t / 0.48;
         this.strikerBend = Math.sin(k * Math.PI * 0.5);
         this.ballCarried = true;
         this.ballPos = {
-          x: -0.08 * (1 - k),
+          x: -0.06 * (1 - k),
           y: 0.75 * (1 - k) + BALL_RADIUS * k,
           z: PENALTY_Z + 0.08 * (1 - k),
         };
       } else {
-        // Ball placed cleanly on spot; striker rises & steps back to kick stance
         const k = (t - 0.48) / 0.52;
         this.ballCarried = false;
         this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
         this.strikerBend = (1 - k) * 0.8;
         this.strikerKickCycle += clampedDt * 6.5;
 
-        const startX = -0.22;
-        const startZ = PENALTY_Z + 0.36;
-        const endX = -0.55;
-        const endZ = PENALTY_Z + 3.1;
+        const startX = -0.14;
+        const startZ = PENALTY_Z + 0.42;
+        const endX = -0.32;
+        const endZ = PENALTY_Z + 1.38;
         this.strikerPos = {
           x: startX + (endX - startX) * k,
           y: 0,
@@ -936,24 +1429,29 @@ export class PenaltyEngine {
         };
       }
 
-      if (t >= 1) {
+      if (t >= 1 && this.fadeDir === 'none') {
+        // Fade to black smoothly after placing the ball on the spot -> fade into calm aiming framing
         this.strikerBend = 0;
         this.ballCarried = false;
         this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
-        this.strikerPos = { x: -0.55, y: 0, z: PENALTY_Z + 3.1 };
+        this.strikerPos = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
         this.strikerKickCycle = 0;
-        this.phase = 'aiming';
-        this.phaseTimer = 0;
-
-        if (!this.isPlayerKickTurn) {
-          this.prepareAiTeammateShot();
-          this.aiTeammateWaitingToRun = true;
-        }
-        this.emitHud();
+        this.phase = 'fading';
+        this.fadeDir = 'out';
+        this.pendingActionAfterFade = () => {
+          this.resetCamera();
+          this.phase = 'aiming';
+          this.phaseTimer = 0;
+          if (!this.isPlayerKickTurn) {
+            this.prepareAiTeammateShot();
+            this.aiTeammateWaitingToRun = true;
+          }
+          this.emitHud();
+        };
       }
     }
 
-    // D-Pad gliding (Aiming in Shoot mode, OR Lateral positioning in Save mode)
+    // D-Pad gliding
     if (
       this.role === 'shoot' &&
       this.isPlayerKickTurn &&
@@ -976,7 +1474,7 @@ export class PenaltyEngine {
       this.moveKeeperLateral(this.dpadX * 3.2 * clampedDt);
     }
 
-    // AI star teammate brief poise before running up
+    // AI star teammate brief poise before stepping back & shooting
     if (
       this.phase === 'aiming' &&
       this.role === 'shoot' &&
@@ -984,23 +1482,64 @@ export class PenaltyEngine {
       this.aiTeammateWaitingToRun
     ) {
       this.phaseTimer += clampedDt;
-      if (this.phaseTimer >= 0.32) {
+      if (this.phaseTimer >= 0.34) {
         this.aiTeammateWaitingToRun = false;
         this.phase = 'running';
         this.phaseTimer = 0;
         this.strikerProgress = 0;
+        this.strikerRunStage = 'step_back';
+        this.strikerStageProgress = 0;
+        this.strikerStrikeSwing = 0;
         this.strikerHasKicked = false;
         this.emitHud();
       }
     }
 
-    // In Save mode, 'aiming' waits for the player to position/choose corner & tap Ready
     if (this.phase === 'aiming' && this.role === 'save') {
       this.phaseTimer += clampedDt;
     }
 
+    // Real Fitness & Stamina impact: low fitness adds gentle realistic aim sway & speeds up power bar timing
+    if (
+      this.role === 'shoot' &&
+      this.isPlayerKickTurn &&
+      (this.phase === 'aiming' || this.phase === 'charging') &&
+      this.playerProfile.fitness < 60 &&
+      this.dpadX === 0 &&
+      this.dpadY === 0 &&
+      Math.abs(this.joyX) < 0.08 &&
+      Math.abs(this.joyY) < 0.08
+    ) {
+      const staminaShield =
+        1 - ((this.playerProfile.staminaLevel - 40) / 59) * 0.42;
+      const swayAmp =
+        (this.playerProfile.fitness < 35 ? 0.52 : 0.24) * staminaShield;
+      this.aimX = Math.max(
+        -4.15,
+        Math.min(
+          4.15,
+          this.aimX + Math.cos(this.crowdTime * 3.1) * swayAmp * clampedDt
+        )
+      );
+      this.aimY = Math.max(
+        0.18,
+        Math.min(
+          3.1,
+          this.aimY + Math.sin(this.crowdTime * 2.4) * swayAmp * 0.55 * clampedDt
+        )
+      );
+    }
+
     if (this.phase === 'charging') {
-      const rate = 0.92;
+      const fitnessRate =
+        this.playerProfile.fitness < 35
+          ? 1.24
+          : this.playerProfile.fitness < 60
+          ? 1.06
+          : 0.86;
+      const staminaControl =
+        1 - ((this.playerProfile.staminaLevel - 40) / 59) * 0.14;
+      const rate = fitnessRate * staminaControl;
       if (this.powerRising) {
         this.power += clampedDt * rate;
         if (this.power >= 1) {
@@ -1014,27 +1553,69 @@ export class PenaltyEngine {
           this.powerRising = true;
         }
       }
-      this.emitHud();
+      this.chargeHudCooldown += clampedDt;
+      if (this.chargeHudCooldown >= 0.032) {
+        this.chargeHudCooldown = 0;
+        this.emitHud();
+      }
     }
 
+    // Realistic Penalty Run-Up (1-2 steps visible behind ball -> crisp step to the left -> curved sprint -> right-foot strike):
+    // Stage 1 (0.00..0.46s): Quick realistic 1-step sidestep left (-0.32 -> -1.06) & slight half-step back (stays in full view!)
+    // Stage 2 (0.46..1.08s): Curved athletic run forward from the left toward the ball
+    // Stage 3 (1.08..1.28s): Plant left foot beside ball & whip right leg cleanly through impact!
     if (this.phase === 'running') {
-      const runDuration = 0.68;
+      const stepBackEnd = 0.46;
+      const sprintEnd = 1.08;
+      const strikeEnd = 1.28;
       this.phaseTimer += clampedDt;
-      this.strikerProgress = Math.min(1, this.phaseTimer / runDuration);
-      this.strikerKickCycle += clampedDt * 12;
+      this.strikerProgress = Math.min(1, this.phaseTimer / strikeEnd);
 
-      const startX = -0.55;
-      const startZ = PENALTY_Z + 3.1;
-      const endX = -0.26;
-      const endZ = PENALTY_Z + 0.36;
-      const ease = 1 - Math.pow(1 - this.strikerProgress, 2);
-      this.strikerPos = {
-        x: startX + (endX - startX) * ease,
-        y: 0,
-        z: startZ + (endZ - startZ) * ease,
-      };
+      const poiseX = -0.32;
+      const poiseZ = PENALTY_Z + 1.38;
+      const backX = -1.06;
+      const backZ = PENALTY_Z + 1.72;
+      const plantX = -0.24;
+      const plantZ = PENALTY_Z + 0.34;
 
-      if (this.strikerProgress >= 1 && !this.strikerHasKicked) {
+      if (this.phaseTimer < stepBackEnd) {
+        this.strikerRunStage = 'step_back';
+        const p = Math.min(1, this.phaseTimer / stepBackEnd);
+        this.strikerStageProgress = p;
+        const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+        this.strikerKickCycle += clampedDt * 5.2;
+        this.strikerStrikeSwing = 0;
+        this.strikerPos = {
+          x: poiseX + (backX - poiseX) * ease,
+          y: 0,
+          z: poiseZ + (backZ - poiseZ) * ease,
+        };
+      } else if (this.phaseTimer < sprintEnd) {
+        this.strikerRunStage = 'sprint';
+        const p = Math.min(1, (this.phaseTimer - stepBackEnd) / (sprintEnd - stepBackEnd));
+        this.strikerStageProgress = p;
+        const accel = p * p * (1.5 - 0.5 * p);
+        this.strikerKickCycle += clampedDt * (6.0 + p * 9.5);
+        this.strikerStrikeSwing = 0;
+        const arcBowX = -Math.sin(p * Math.PI) * 0.14;
+        this.strikerPos = {
+          x: backX + (plantX - backX) * accel + arcBowX,
+          y: 0,
+          z: backZ + (plantZ - backZ) * accel,
+        };
+      } else {
+        this.strikerRunStage = 'kick_windup';
+        const p = Math.min(1, (this.phaseTimer - sprintEnd) / (strikeEnd - sprintEnd));
+        this.strikerStageProgress = p;
+        this.strikerStrikeSwing = p < 0.52 ? -Math.sin((p / 0.52) * Math.PI * 0.5) : -1 + ((p - 0.52) / 0.48) * 1.95;
+        this.strikerPos = {
+          x: plantX,
+          y: 0,
+          z: plantZ,
+        };
+      }
+
+      if (this.phaseTimer >= strikeEnd && !this.strikerHasKicked) {
         this.launchBall();
         this.emitHud();
       }
@@ -1046,6 +1627,7 @@ export class PenaltyEngine {
         1.45,
         this.strikerProgress + clampedDt * 1.4
       );
+      this.strikerStrikeSwing = Math.min(1, this.strikerStrikeSwing + clampedDt * 4.5);
 
       // AI keeper reaction in shoot mode
       if (
@@ -1057,46 +1639,52 @@ export class PenaltyEngine {
         this.applyKeeperDive(this.aiKeeperPlannedDive);
       }
 
-      // Advance keeper dive animation smoothly from keeperDiveStartX
       if (this.keeperDiveDir) {
+        const diveRate =
+          this.role === 'save' ? 2.45 * this.keeperSpeedMult : 2.45;
         this.keeperDiveProgress = Math.min(
           1,
-          this.keeperDiveProgress + clampedDt * 2.45
+          this.keeperDiveProgress + clampedDt * diveRate
         );
-        const e = 1 - Math.pow(1 - this.keeperDiveProgress, 2.2);
+        const p = this.keeperDiveProgress;
+        const horizEase = 1 - Math.pow(1 - p, 2.35);
         this.keeperPos.x =
           this.keeperDiveStartX +
-          (this.keeperTarget.x - this.keeperDiveStartX) * e;
-        this.keeperPos.y =
-          this.keeperTarget.y * Math.sin(e * Math.PI * 0.65);
+          (this.keeperTarget.x - this.keeperDiveStartX) * horizEase;
+        // Parabolic gravity-faithful dive height: explosive push-off to apex, natural arc toward turf landing
+        const arc =
+          this.keeperDiveDir === 'center'
+            ? Math.sin(Math.min(1, p) * Math.PI)
+            : Math.sin(Math.min(1, p * 0.94) * Math.PI);
+        this.keeperPos.y = Math.max(0.06, this.keeperDiveApexY * arc);
         this.keeperPos.z = this.keeperTarget.z;
       }
 
-      const substeps = 4;
+      const substeps = 6;
       const subDt = clampedDt / substeps;
       for (let s = 0; s < substeps; s++) {
         this.stepBallPhysics(subDt);
       }
 
       this.ballTrail.push({ ...this.ballPos });
-      if (this.ballTrail.length > 10) this.ballTrail.shift();
+      if (this.ballTrail.length > 14) this.ballTrail.shift();
 
-      // Unified dynamic camera follow in BOTH roles
+      // Gentle 2.5D follow zoom keeping goal & ball in commanding focus
       const progress = Math.max(
         0,
         Math.min(1, (PENALTY_Z - this.ballPos.z) / PENALTY_Z)
       );
-      this.cameraPos.z = 16.4 - progress * 2.5;
-      this.cameraPos.x = this.ballPos.x * 0.14;
-      this.cameraLook.x = this.ballPos.x * 0.22;
+      this.cameraPos.z = DEFAULT_CAM_POS.z - progress * 1.15;
+      this.cameraPos.x = DEFAULT_CAM_POS.x + this.ballPos.x * 0.12;
+      this.cameraLook.x = DEFAULT_CAM_LOOK.x + this.ballPos.x * 0.18;
 
       if (
         !this.shotResolved &&
-        (this.ballPos.z < -GOAL_DEPTH - 1.5 ||
-          this.phaseTimer > 2.3 ||
+        (this.ballPos.z < -GOAL_DEPTH - 2.1 ||
+          this.phaseTimer > 2.4 ||
           (this.ballVel.z > 0.5 && this.ballPos.z > 4.2))
       ) {
-        this.resolveShot(this.shotOutcome ?? 'missed');
+        this.resolveShot(this.shotOutcome ?? 'missed', 0);
       }
     }
 
@@ -1106,21 +1694,21 @@ export class PenaltyEngine {
       if (this.keeperDiveDir) {
         this.keeperDiveProgress = Math.min(
           1,
-          this.keeperDiveProgress + clampedDt * 1.5
+          this.keeperDiveProgress + clampedDt * 1.4
         );
-        const e = 1 - Math.pow(1 - this.keeperDiveProgress, 2);
+        const slideEase = 1 - Math.pow(1 - this.keeperDiveProgress, 2.2);
         this.keeperPos.x =
           this.keeperDiveStartX +
-          (this.keeperTarget.x - this.keeperDiveStartX) * e;
-        this.keeperPos.y = Math.max(0, this.keeperPos.y - clampedDt * 2.1);
+          (this.keeperTarget.x - this.keeperDiveStartX) * slideEase;
+        // Smooth turf landing & deceleration rebound rather than floating or instant snap
+        this.keeperPos.y = Math.max(0.0, this.keeperPos.y - clampedDt * 2.3);
       }
 
-      if (this.phaseTimer >= 1.85) {
+      if (this.phaseTimer >= 1.9) {
         const check = this.evaluateMatchEnd();
-        if (check.ended) {
-          this.finishMatch(check.winner);
+        if (check.ended && check.winner) {
+          this.startWinningCelebration(check.winner);
         } else {
-          // Transition to the Team Huddle (players standing shoulder-to-shoulder left & right)
           this.phase = 'huddle';
           this.phaseTimer = 0;
           this.emitHud();
@@ -1128,19 +1716,63 @@ export class PenaltyEngine {
       }
     }
 
-    // Between-kicks Team Huddle showcase (4-5 players left & right shoulder-to-shoulder)
+    // Match-Winning Corner Flag Celebration (~2.95s): Winners sprint to corner flag while losers drop onto the turf!
+    if (this.phase === 'winning_celebration') {
+      this.phaseTimer += clampedDt;
+      const dur = 2.95;
+      const p = Math.min(1, this.phaseTimer / dur);
+      const winner = this.matchWinner || 'player';
+      const cornerX = winner === 'player' ? -14.8 : 14.8;
+      const cornerZ = 1.2;
+
+      const strikerWon = (this.role === 'shoot') === (winner === 'player');
+      if (strikerWon) {
+        const runEase = 1 - Math.pow(1 - Math.min(1, p * 1.15), 2);
+        this.strikerKickCycle += clampedDt * 12.5;
+        this.strikerPos = {
+          x: -0.24 + (cornerX - -0.24) * runEase,
+          y: 0,
+          z: PENALTY_Z + 0.34 + (cornerZ - (PENALTY_Z + 0.34)) * runEase,
+        };
+      } else {
+        // Winning keeper celebrates & sprints out toward corner!
+        const gkEase = 1 - Math.pow(1 - Math.min(1, p * 1.1), 2);
+        this.keeperPos.x = this.keeperPos.x + (cornerX * 0.86 - this.keeperPos.x) * Math.min(1, clampedDt * 3.2);
+        this.keeperPos.z = 0.2 + (cornerZ + 0.9 - 0.2) * gkEase;
+        this.keeperPos.y = Math.abs(Math.sin(p * Math.PI * 5)) * 0.28;
+      }
+
+      // Smooth cinematic tracking camera framing the corner flag group celebration
+      const camEase = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+      const targetCamX = cornerX * 0.52;
+      const targetCamY = 2.65;
+      const targetCamZ = 10.6;
+      this.cameraPos.x += (targetCamX - this.cameraPos.x) * Math.min(1, clampedDt * 3.8);
+      this.cameraPos.y += (targetCamY - this.cameraPos.y) * Math.min(1, clampedDt * 3.8);
+      this.cameraPos.z += (targetCamZ - this.cameraPos.z) * Math.min(1, clampedDt * 3.8);
+      this.cameraLook.x += (cornerX * 0.85 * camEase - this.cameraLook.x) * Math.min(1, clampedDt * 4.2);
+      this.cameraLook.y += (0.85 - this.cameraLook.y) * Math.min(1, clampedDt * 4.2);
+      this.cameraLook.z += (cornerZ - this.cameraLook.z) * Math.min(1, clampedDt * 4.2);
+
+      if (this.phaseTimer >= dur) {
+        this.finishMatch(this.matchWinner);
+      }
+      return;
+    }
+
+    // Between-kicks Team Huddle showcase back near the midfield circle
     if (this.phase === 'huddle') {
       this.phaseTimer += clampedDt;
-      const t = Math.min(1, this.phaseTimer / 0.55);
+      const t = Math.min(1, this.phaseTimer / 0.65);
       const ease = 1 - Math.pow(1 - t, 2);
       this.cameraPos.x = this.cameraPos.x * (1 - ease);
-      this.cameraPos.y = 2.22 + (2.78 - 2.22) * ease;
-      this.cameraPos.z = 16.4 + (19.2 - 16.4) * ease;
+      this.cameraPos.y = DEFAULT_CAM_POS.y + 1.45 * ease;
+      this.cameraPos.z = DEFAULT_CAM_POS.z + 10.5 * ease;
       this.cameraLook.x = 0;
-      this.cameraLook.y = 1.05;
-      this.cameraLook.z = 2.6 * ease;
+      this.cameraLook.y = 1.1;
+      this.cameraLook.z = DEFAULT_CAM_LOOK.z + 15.5 * ease;
 
-      if (this.phaseTimer >= 1.5 && this.fadeDir === 'none') {
+      if (this.phaseTimer >= 1.55 && this.fadeDir === 'none') {
         this.startFadeToNextTurn();
       }
     }
@@ -1148,11 +1780,16 @@ export class PenaltyEngine {
 
   private stepBallPhysics(dt: number) {
     const g = 9.81;
-    const magnusFactor = 0.048;
+    const magnusFactor = 0.052;
 
     this.ballVel.x +=
-      magnusFactor * (this.ballSpin.y / 3.2) * -this.ballVel.z * dt;
+      magnusFactor * (this.ballSpin.y / 3.3) * -this.ballVel.z * dt;
     this.ballVel.y -= g * dt;
+
+    // Subtle realistic air drag
+    const airDrag = Math.max(0.92, 1 - 0.022 * dt);
+    this.ballVel.x *= airDrag;
+    this.ballVel.z *= airDrag;
 
     this.ballPos.x += this.ballVel.x * dt;
     this.ballPos.y += this.ballVel.y * dt;
@@ -1164,14 +1801,14 @@ export class PenaltyEngine {
 
     if (this.ballPos.y < BALL_RADIUS) {
       this.ballPos.y = BALL_RADIUS;
-      this.ballVel.y = -this.ballVel.y * 0.48;
-      this.ballVel.x *= 0.86;
-      this.ballVel.z *= 0.86;
-      this.ballSpin.x *= 0.82;
-      this.ballSpin.y *= 0.82;
+      this.ballVel.y = -this.ballVel.y * 0.46;
+      this.ballVel.x *= 0.85;
+      this.ballVel.z *= 0.85;
+      this.ballSpin.x *= 0.8;
+      this.ballSpin.y *= 0.8;
     }
 
-    const postR = 0.065 + BALL_RADIUS;
+    const postR = 0.068 + BALL_RADIUS;
     if (Math.abs(this.ballPos.z) < postR && !this.hitGoalNetThisShot) {
       const dLeft = Math.hypot(this.ballPos.x + GOAL_HALF_W, this.ballPos.z);
       if (dLeft < postR && this.ballPos.y <= GOAL_H + postR) {
@@ -1188,8 +1825,8 @@ export class PenaltyEngine {
           const nz = this.ballPos.z / (dBar || 1);
           const dot = this.ballVel.y * ny + this.ballVel.z * nz;
           if (dot < 0) {
-            this.ballVel.y = (this.ballVel.y - 2 * dot * ny) * 0.72;
-            this.ballVel.z = (this.ballVel.z - 2 * dot * nz) * 0.72;
+            this.ballVel.y = (this.ballVel.y - 2 * dot * ny) * 0.74;
+            this.ballVel.z = (this.ballVel.z - 2 * dot * nz) * 0.74;
             this.ballPos.y = GOAL_H + ny * (postR + 0.01);
             this.ballPos.z = nz * (postR + 0.01);
             this.onWoodworkHit();
@@ -1201,27 +1838,57 @@ export class PenaltyEngine {
     if (
       !this.shotResolved &&
       this.ballVel.z < 0 &&
-      this.ballPos.z <= 0.55 &&
+      this.ballPos.z <= 0.58 &&
       this.ballPos.z >= -0.15
     ) {
-      const kCenterX = this.keeperPos.x;
-      const kCenterY = this.keeperPos.y + 0.88;
+      // Shift keeper collision center toward outstretched gloved hands during any-angle dives
+      let gloveOffsetX = 0;
+      let gloveOffsetY = 0.9;
+      if (this.keeperDiveDir) {
+        const dxTarget = this.keeperTarget.x - this.keeperDiveStartX;
+        const p = Math.min(1, this.keeperDiveProgress);
+        if (this.keeperDiveDir === 'center' && Math.abs(dxTarget) < 0.75) {
+          gloveOffsetX = dxTarget * 0.35;
+          gloveOffsetY = this.keeperTarget.y > 1.25 ? 1.15 : 0.72;
+        } else {
+          gloveOffsetX = Math.sign(dxTarget || -1) * 0.48 * p;
+          gloveOffsetY =
+            this.keeperTarget.y > 1.1
+              ? 0.94
+              : this.keeperTarget.y > 0.65
+              ? 0.72
+              : 0.46;
+        }
+      }
+      const kCenterX = this.keeperPos.x + gloveOffsetX;
+      const kCenterY = this.keeperPos.y + gloveOffsetY;
       const gkBonus =
         this.role === 'save' ? this.playerStrength * 0.1 : 0;
       const reachX =
-        (this.keeperDiveDir && this.keeperDiveDir !== 'center' ? 0.94 : 0.64) +
+        (this.keeperDiveDir && this.keeperDiveDir !== 'center' ? 0.98 : 0.72) +
         gkBonus;
-      const reachY = 0.94 + gkBonus * 0.5;
+      const reachY = 0.98 + gkBonus * 0.5;
       const dx = (this.ballPos.x - kCenterX) / reachX;
       const dy = (this.ballPos.y - kCenterY) / reachY;
       if (dx * dx + dy * dy <= 1.0) {
+        const cornerDist = Math.abs(this.ballPos.x) * 14;
+        const heightBonus = this.ballPos.y > 1.3 ? 12 : 4;
+        const saveQuality = Math.min(
+          99,
+          Math.round(
+            48 +
+              cornerDist +
+              heightBonus +
+              this.opponentStrength * 14
+          )
+        );
         this.ballVel.z = Math.abs(this.ballVel.z) * 0.42 + 2.5;
         this.ballVel.x += (this.ballPos.x - kCenterX) * 4.5;
         this.ballVel.y = Math.max(2.2, this.ballVel.y * 0.4 + 2.5);
         this.ballSpin.y *= -0.5;
         soundEngine.playSave();
         this.triggerShake(0.2, 5);
-        this.resolveShot('saved');
+        this.resolveShot('saved', saveQuality);
         return;
       }
     }
@@ -1232,7 +1899,7 @@ export class PenaltyEngine {
       Math.abs(this.ballPos.x) < GOAL_HALF_W - 0.05 &&
       this.ballPos.y < GOAL_H - 0.04
     ) {
-      this.resolveShot('goal');
+      this.resolveShot('goal', 0);
     }
 
     if (
@@ -1240,18 +1907,42 @@ export class PenaltyEngine {
       this.ballPos.y <= GOAL_H &&
       this.ballPos.z < 0
     ) {
-      if (this.ballPos.z <= -GOAL_DEPTH + BALL_RADIUS) {
-        this.hitGoalNetThisShot = true;
-        this.impulseNet(
-          this.ballPos.x,
-          this.ballPos.y,
-          Math.abs(this.ballVel.z) * 0.055
-        );
-        this.ballPos.z = -GOAL_DEPTH + BALL_RADIUS;
-        this.ballVel.z = -this.ballVel.z * 0.14;
-        this.ballVel.x *= 0.35;
-        this.ballVel.y *= 0.35;
+      // Deep Elastic Net Pocket Physics — ball stretches the net up to ~1.15m behind goal frame!
+      const netPlaneZ = -GOAL_DEPTH + BALL_RADIUS;
+      if (this.ballPos.z <= netPlaneZ) {
+        if (!this.hitGoalNetThisShot) {
+          this.hitGoalNetThisShot = true;
+          this.impulseNet(
+            this.ballPos.x,
+            this.ballPos.y,
+            Math.max(12, Math.abs(this.ballVel.z))
+          );
+        } else {
+          // Continuous pocket push while ball drives deep into the net
+          this.impulseNet(
+            this.ballPos.x,
+            this.ballPos.y,
+            Math.abs(this.ballVel.z) * 0.28
+          );
+        }
+
+        const penetration = netPlaneZ - this.ballPos.z;
+        const maxPocket = 1.12;
+        if (this.ballVel.z < 0) {
+          // Elastic net deceleration proportional to stretch depth
+          this.ballVel.z += Math.min(28, 12 + penetration * 32) * dt * 8.5;
+          if (this.ballVel.z > -1.2 && penetration > 0.35) {
+            this.ballVel.z = 2.4;
+          }
+        }
+        if (this.ballPos.z < netPlaneZ - maxPocket) {
+          this.ballPos.z = netPlaneZ - maxPocket;
+          this.ballVel.z = Math.abs(this.ballVel.z) * 0.25 + 1.8;
+        }
+        this.ballVel.x *= Math.pow(0.25, dt * 3);
+        this.ballVel.y *= Math.pow(0.3, dt * 3);
       }
+
       if (Math.abs(this.ballPos.x) >= GOAL_HALF_W - BALL_RADIUS) {
         this.ballPos.x =
           Math.sign(this.ballPos.x) * (GOAL_HALF_W - BALL_RADIUS);
@@ -1285,12 +1976,21 @@ export class PenaltyEngine {
     this.triggerShake(0.28, 9);
   }
 
-  private impulseNet(wx: number, wy: number, strength: number) {
+  private impulseNet(wx: number, wy: number, impactSpeed: number) {
+    const radius = 3.8;
+    const force = Math.min(44, Math.max(14, impactSpeed * 1.15));
     for (const node of this.netNodes) {
-      const dist = Math.hypot(node.baseX - wx, node.baseY - wy);
-      if (dist < 1.7) {
-        const falloff = 1 - dist / 1.7;
-        node.velZ -= strength * falloff * 14;
+      const dx = node.baseX - wx;
+      const dy = node.baseY - wy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < radius) {
+        const falloff = Math.pow(1 - dist / radius, 1.15);
+        node.velZ -= force * falloff * 2.15;
+        // Pull surrounding net dramatically toward impact pocket
+        if (dist > 0.08) {
+          node.velX -= (dx / dist) * force * falloff * 0.65;
+          node.velY -= (dy / dist) * force * falloff * 0.6;
+        }
       }
     }
   }
@@ -1300,10 +2000,11 @@ export class PenaltyEngine {
     this.shakeIntensity = intensity;
   }
 
-  private resolveShot(outcome: ShotOutcome) {
+  private resolveShot(outcome: ShotOutcome, saveQuality: number) {
     if (this.shotResolved) return;
     this.shotResolved = true;
     this.shotOutcome = outcome;
+    this.preselectedDive = null;
     this.phase = 'result';
     this.phaseTimer = 0;
 
@@ -1325,22 +2026,29 @@ export class PenaltyEngine {
       this.lang === 'ar' ? defendingClub.nameAr : defendingClub.nameEn;
 
     if (outcome === 'goal') {
+      this.playerReaction = 'celebrate';
+      this.keeperReaction = 'disappointed';
+      if (isMyTeam && this.isPlayerKickTurn) {
+        this.matchGoalsByPlayer += 1;
+      }
+
       soundEngine.playGoal();
+      soundEngine.announceGoal(this.activeTakerName, shootingClubName, this.lang);
       this.triggerShake(0.36, 11);
       this.crowdExcitement = 1.0;
 
-      for (let i = 0; i < 24; i++) {
+      for (let i = 0; i < 28; i++) {
         this.particles.push({
           x: this.ballPos.x,
           y: Math.max(0.5, this.ballPos.y),
           z: -0.6,
-          vx: (Math.random() - 0.5) * 6,
-          vy: 2 + Math.random() * 5,
-          vz: (Math.random() - 0.5) * 3,
+          vx: (Math.random() - 0.5) * 6.5,
+          vy: 2.2 + Math.random() * 5.2,
+          vz: (Math.random() - 0.5) * 3.4,
           color: i % 2 === 0 ? '#f4ce65' : '#ffffff',
           size: 4 + Math.random() * 3,
           life: 0,
-          maxLife: 1.1,
+          maxLife: 1.15,
         });
       }
 
@@ -1353,25 +2061,39 @@ export class PenaltyEngine {
         tone: bannerTone,
       };
     } else if (outcome === 'saved') {
-      this.crowdExcitement = 0.6;
+      this.playerReaction = 'disappointed';
+      this.keeperReaction = 'celebrate';
+      soundEngine.announceSave(this.lang);
+      if (!isMyTeam) {
+        this.matchSavesByPlayer += 1;
+        this.matchBestSaveScore = Math.max(
+          this.matchBestSaveScore,
+          saveQuality
+        );
+      }
+
+      this.crowdExcitement = 0.72;
       this.banner = {
         text: this.texts.savedBanner || 'SAVED!',
         subtext:
           this.lang === 'ar'
-            ? `فريق ${shootingClubName} ${teamTag} ضيع الهدف · تصدي حارس ${defendingClubName}!`
-            : `${shootingClubName} ${teamTag} missed — saved by ${defendingClubName}!`,
-        tone: bannerTone,
+            ? `تصدي رائع من حارس ${defendingClubName}!`
+            : `Brilliant save by ${defendingClubName} GK!`,
+        tone: isMyTeam ? 'red' : 'emerald',
       };
     } else {
+      this.playerReaction = 'disappointed';
+      this.keeperReaction = 'celebrate';
       soundEngine.playMiss();
+      soundEngine.announceMiss(this.lang);
       this.banner = {
         text: this.hitWoodworkThisShot
           ? this.texts.woodworkBanner || 'CROSSBAR!'
           : this.texts.missedBanner || 'MISS!',
         subtext:
           this.lang === 'ar'
-            ? `فريق ${shootingClubName} ${teamTag} ضيع الهدف!`
-            : `${shootingClubName} ${teamTag} missed the target!`,
+            ? `فريق ${shootingClubName} ${teamTag} أهدر الركلة!`
+            : `${shootingClubName} ${teamTag} missed!`,
         tone: bannerTone,
       };
     }
@@ -1407,7 +2129,9 @@ export class PenaltyEngine {
         this.role,
         matchCheck.ended,
         matchCheck.winner,
-        this.streakCount
+        this.streakCount,
+        this.isPlayerKickTurn,
+        saveQuality
       );
       this.coinsEarnedThisMatch += earned;
     }
@@ -1415,7 +2139,10 @@ export class PenaltyEngine {
     this.emitHud();
   }
 
-  private evaluateMatchEnd(): { ended: boolean; winner: 'player' | 'ai' | null } {
+  private evaluateMatchEnd(): {
+    ended: boolean;
+    winner: 'player' | 'ai' | null;
+  } {
     if (this.mode !== 'shootout') return { ended: false, winner: null };
 
     if (this.round <= 5) {
@@ -1453,21 +2180,48 @@ export class PenaltyEngine {
     return { ended: false, winner: null };
   }
 
+  private startWinningCelebration(winner: 'player' | 'ai') {
+    this.matchWinner = winner;
+    this.phase = 'winning_celebration';
+    this.phaseTimer = 0;
+    this.crowdExcitement = 1.0;
+    soundEngine.playVictory();
+    soundEngine.playCrowdCheerBurst(1.25);
+
+    const winClub = winner === 'player' ? this.playerClub : this.opponentClub;
+    const winClubName = this.lang === 'ar' ? winClub.nameAr : winClub.nameEn;
+
+    this.banner = {
+      text:
+        winner === 'player'
+          ? this.texts.winningCelebrationTitle ||
+            (this.lang === 'ar'
+              ? 'احتفالية الفوز عند الراية الركنية!'
+              : 'CORNER FLAG CELEBRATION!')
+          : this.texts.defeat || (this.lang === 'ar' ? 'انتهت المباراة' : 'Match Over'),
+      subtext:
+        this.lang === 'ar'
+          ? `فريق ${winClubName} يحتفل بالانتصار!`
+          : `${winClubName} celebrates victory!`,
+      tone: winner === 'player' ? 'gold' : 'red',
+    };
+    this.emitHud();
+  }
+
   private finishMatch(winner: 'player' | 'ai' | null) {
     this.matchWinner = winner;
     this.phase = 'match_over';
     if (winner === 'player') {
-      this.winBonusAwarded = 25;
-      soundEngine.playVictory();
-      window.setTimeout(() => soundEngine.playCoin(), 320);
+      this.winBonusAwarded = WIN_MATCH_BONUS_COINS;
+      window.setTimeout(() => soundEngine.playCoin(), 240);
     }
     this.emitHud();
   }
 
   private startFadeToNextTurn() {
     const check = this.evaluateMatchEnd();
-    if (check.ended) {
-      this.finishMatch(check.winner);
+    if (check.ended && check.winner) {
+      this.startWinningCelebration(check.winner);
       return;
     }
 
@@ -1487,6 +2241,9 @@ export class PenaltyEngine {
   }
 
   public getHudState(): MatchHudState {
+    const fitness = Math.round(this.playerProfile.fitness);
+    const readinessState: 'peak' | 'tired' | 'exhausted' =
+      fitness < 35 ? 'exhausted' : fitness < 60 ? 'tired' : 'peak';
     return {
       mode: this.mode,
       role: this.role,
@@ -1498,6 +2255,7 @@ export class PenaltyEngine {
       streakCount: this.streakCount,
       banner: this.banner,
       phase: this.phase,
+      stadiumIntroStep: this.stadiumIntroStep,
       power: this.power,
       isSuddenDeath: this.isSuddenDeath,
       canControl:
@@ -1516,9 +2274,18 @@ export class PenaltyEngine {
       activeTakerName: this.activeTakerName,
       activeTakerNumber: this.activeTakerNumber,
       activeTakerSlot: this.activeTakerSlot,
+      playerKickSlot: this.playerKickSlot,
       isPlayerKickTurn: this.isPlayerKickTurn,
       playerRating: this.playerClub.rating,
+      playerOverall: getEffectiveOverall(this.playerProfile),
+      fitness,
+      readinessState,
       opponentRating: this.opponentClub.rating,
+      keeperName: this.keeperName,
+      playerReaction: this.playerReaction,
+      keeperReaction: this.keeperReaction,
+      strikerLabelPos: this.strikerLabelPos,
+      keeperLabelPos: this.keeperLabelPos,
     };
   }
 

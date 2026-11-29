@@ -84,10 +84,23 @@ export interface ClubStandingRow {
   points: number;
 }
 
+export interface TransferOffer {
+  clubId: string;
+  reasonAr: string;
+  reasonEn: string;
+  signingBonus: number;
+}
+
 export interface SeasonRewardRecord {
   seasonNumber: number;
   rank: number;
   coins: number;
+  goldenBootWinner: boolean;
+  goldenBootBonus: number;
+  bestSaveWinner: boolean;
+  bestSaveBonus: number;
+  seasonGoals: number;
+  seasonSaves: number;
 }
 
 export interface LeagueSeasonState {
@@ -97,6 +110,33 @@ export interface LeagueSeasonState {
   schedule: [string, string][][];
   standings: ClubStandingRow[];
   pendingSeasonReward: SeasonRewardRecord | null;
+  seasonGoals: number;
+  seasonSaves: number;
+  bestSaveScore: number;
+  transferOffers: TransferOffer[];
+}
+
+export interface PlayerProfile {
+  overall: number; // Starts at 40, rises/falls dynamically with performance (25..99)
+  shotPowerLevel: number; // Upgraded with coins (40..99)
+  staminaLevel: number; // Upgraded with coins (40..99)
+  fitness: number; // Current match stamina/readiness (0..100)
+}
+
+export interface TakerLineupEntry {
+  slot: number; // 1..5
+  isPlayer: boolean;
+  nameAr: string;
+  nameEn: string;
+  number: number;
+  rating: number;
+}
+
+export interface BanRecord {
+  code: string;
+  reasonAr: string;
+  reasonEn: string;
+  detectedAt: number;
 }
 
 export interface SaveData {
@@ -113,17 +153,28 @@ export interface SaveData {
   selectedKitId: string;
   selectedBallId: string;
   unlockedAchievements: string[];
+  claimedAchievements: string[];
   league: LeagueSeasonState;
+  playerProfile: PlayerProfile;
+  registeredPlayerName: string;
+  lastRatingDelta: number;
   muted: boolean;
   musicEnabled: boolean;
+  musicVolume?: number;
   language: Language;
   difficulty: Difficulty;
+  nameRegistered?: boolean;
+  tutorialSeen?: boolean;
+  banRecord?: BanRecord | null;
+  _integritySig?: string;
 }
 
 export interface KickHistoryItem {
   role: TurnRole;
   outcome: ShotOutcome;
 }
+
+export type PlayerReaction = 'none' | 'celebrate' | 'disappointed';
 
 export interface MatchHudState {
   mode: GameMode;
@@ -140,6 +191,9 @@ export interface MatchHudState {
     tone: 'gold' | 'emerald' | 'blue' | 'red' | 'slate';
   } | null;
   phase:
+    | 'prematch_vs'
+    | 'prematch_lineups'
+    | 'stadium_intro'
     | 'turn_intro'
     | 'walk_up'
     | 'place_ball'
@@ -148,9 +202,11 @@ export interface MatchHudState {
     | 'running'
     | 'ball_flight'
     | 'result'
+    | 'winning_celebration'
     | 'huddle'
     | 'fading'
     | 'match_over';
+  stadiumIntroStep: 'drone' | 'midfield' | 'pickup' | null;
   power: number;
   isSuddenDeath: boolean;
   canControl: boolean;
@@ -161,7 +217,16 @@ export interface MatchHudState {
   activeTakerName: string;
   activeTakerNumber: number;
   activeTakerSlot: number;
+  playerKickSlot: number;
   isPlayerKickTurn: boolean;
   playerRating: number;
+  playerOverall: number;
+  fitness: number;
+  readinessState?: 'peak' | 'tired' | 'exhausted';
   opponentRating: number;
+  keeperName: string;
+  playerReaction: PlayerReaction;
+  keeperReaction: PlayerReaction;
+  strikerLabelPos: { x: number; y: number } | null;
+  keeperLabelPos: { x: number; y: number } | null;
 }

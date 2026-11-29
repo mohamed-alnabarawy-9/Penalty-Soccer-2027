@@ -100,7 +100,7 @@ export const PlayStationDpad: React.FC<PlayStationDpadProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className={`relative grid h-28 w-28 touch-none grid-cols-3 grid-rows-3 gap-0.5 rounded-2xl border border-white/15 bg-black/25 p-1 backdrop-blur-[2px] sm:h-32 sm:w-32 ${
+      className={`relative grid h-28 w-28 touch-none grid-cols-3 grid-rows-3 gap-0.5 rounded-2xl border border-white/15 bg-black/55 p-1 sm:h-32 sm:w-32 ${
         disabled ? 'pointer-events-none opacity-40' : 'cursor-pointer'
       }`}
     >
