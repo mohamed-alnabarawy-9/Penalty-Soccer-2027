@@ -4,16 +4,17 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  CalendarCheck,
   ChevronLeft,
   ChevronRight,
   Coins,
-  Flame,
+  Crosshair,
   HelpCircle,
   ListOrdered,
+  Newspaper,
   Play,
   Settings,
   Shield,
-  ShoppingBag,
   Sparkles,
   Star,
   Trophy,
@@ -34,15 +35,20 @@ import {
   computeTakerLineup,
   EGYPTIAN_CLUBS,
   getEffectiveOverall,
+  SEASONAL_MISSIONS,
   STARTER_CLUB_IDS,
   TEXT,
+  WEEKLY_MISSIONS,
 } from '../data/customization';
 import { soundEngine } from '../game/sound';
 import { GameMode, Language, SaveData } from '../types/game';
 import {
+  formatRemaining24h,
+  getDailyAttemptRemainingMs,
+  getEndOfSeasonNews,
   getPreTransferNews,
   getScheduledOpponent,
-  getUnclaimedAchievementsCount,
+  getUnclaimedMissionsAndAchievementsCount,
   sortStandings,
 } from '../utils/storage';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -50,10 +56,12 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface MainMenuProps {
   saveData: SaveData;
   onStartGame: (mode: GameMode) => void;
+  onOpenTournaments: () => void;
   onOpenLocker: () => void;
   onOpenTraining: () => void;
   onOpenStandings: () => void;
-  onOpenBalls: () => void;
+  onOpenFreeKicksTraining: () => void;
+  onStartDailyAttempt: () => void;
   onOpenAchievements: () => void;
   onOpenSettings: () => void;
   onOpenTutorial: () => void;
@@ -299,10 +307,12 @@ const LEGENDS: LegendSpotlight[] = [
 export const MainMenu: React.FC<MainMenuProps> = ({
   saveData,
   onStartGame,
+  onOpenTournaments,
   onOpenLocker,
   onOpenTraining,
   onOpenStandings,
-  onOpenBalls,
+  onOpenFreeKicksTraining,
+  onStartDailyAttempt,
   onOpenAchievements,
   onOpenSettings,
   onOpenTutorial,
@@ -312,11 +322,27 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [pausedSlide, setPausedSlide] = useState(false);
   const [selectedLegendIdx, setSelectedLegendIdx] = useState<number | null>(null);
   const [newsIdx, setNewsIdx] = useState(0);
+  const [newsModalOpen, setNewsModalOpen] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const lang: Language = saveData.language;
   const t = TEXT[lang];
 
   const transferNews = getPreTransferNews(saveData);
+  const endSeasonNews = getEndOfSeasonNews(saveData);
+  const dailyRemainingMs = getDailyAttemptRemainingMs(saveData, nowTick);
+  const dailyUsed = dailyRemainingMs > 0;
+  const dailyCountdownText = dailyUsed ? formatRemaining24h(dailyRemainingMs) : '';
+  const injuryStatus = saveData.playerProfile.injuryStatus ?? 'healthy';
+
+  // Live 1-second timer while 24h Daily Attempt cooldown is active so it auto-unlocks automatically
+  useEffect(() => {
+    if (!dailyUsed) return;
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [dailyUsed]);
 
   // Gradual automatic legend showcase rotation every 4.5s (paused when modal open or hovered)
   useEffect(() => {
@@ -366,7 +392,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const offersCount = saveData.league.transferOffers?.length ?? 0;
 
   const unlockedAchCount = saveData.unlockedAchievements.length;
-  const unclaimedMissionsCount = getUnclaimedAchievementsCount(saveData);
+  const unclaimedMissionsCount = getUnclaimedMissionsAndAchievementsCount(
+    saveData,
+    WEEKLY_MISSIONS,
+    SEASONAL_MISSIONS
+  );
   const currentLegend = LEGENDS[activeIdx];
   const prevLegend = LEGENDS[(activeIdx - 1 + LEGENDS.length) % LEGENDS.length];
   const nextLegend = LEGENDS[(activeIdx + 1) % LEGENDS.length];
@@ -432,13 +462,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
         </div>
 
-        {/* Center Segmented eFootball Nav Strip */}
+        {/* Center Segmented Nav Strip (Strict Max 5 Main Sections) */}
         <nav
           aria-label="Main Navigation"
           className="hidden items-center gap-1 rounded-full border border-white/15 bg-white/10 p-1 md:flex"
         >
-          <span className="rounded-full bg-slate-100 px-3.5 py-1 text-xs font-black text-[#040924] shadow">
-            {lang === 'ar' ? 'الصفحة الرئيسية' : 'Home'}
+          <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-black text-[#040924] shadow whitespace-nowrap">
+            {t.navHome}
           </span>
           <button
             type="button"
@@ -447,34 +477,53 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               soundEngine.playClick();
               onOpenStandings();
             }}
-            className="flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold text-slate-200 hover:bg-white/10 transition"
+            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-white/10 transition whitespace-nowrap"
           >
             <ListOrdered className="h-3.5 w-3.5 text-cyan-300" />
-            <span>{t.standingsTab}</span>
+            <span>{t.navStandings}</span>
           </button>
           <button
             type="button"
             onClick={() => {
               soundEngine.unlock();
               soundEngine.playClick();
-              onOpenBalls();
+              onOpenFreeKicksTraining();
             }}
-            className="flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold text-slate-200 hover:bg-white/10 transition"
+            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-white/10 transition whitespace-nowrap"
           >
-            <ShoppingBag className="h-3.5 w-3.5 text-[#facc15]" />
-            <span>{t.balls}</span>
+            <Crosshair className="h-3.5 w-3.5 text-emerald-400" />
+            <span>{t.navFreeKicksTraining}</span>
           </button>
           <button
             type="button"
             onClick={() => {
               soundEngine.unlock();
               soundEngine.playClick();
-              onStartGame('streak');
+              onStartDailyAttempt();
             }}
-            className="flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold text-slate-200 hover:bg-white/10 transition"
+            className={`relative flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold transition whitespace-nowrap ${
+              dailyUsed
+                ? 'text-slate-400 hover:bg-white/10'
+                : 'text-[#facc15] hover:bg-white/10'
+            }`}
           >
-            <Flame className="h-3.5 w-3.5 text-emerald-400" />
-            <span>{t.playStreak}</span>
+            <CalendarCheck className="h-3.5 w-3.5 text-[#facc15]" />
+            <span>{t.navDailyAttempt}</span>
+            {!dailyUsed && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.unlock();
+              soundEngine.playClick();
+              onOpenLocker();
+            }}
+            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-white/10 transition whitespace-nowrap"
+          >
+            <Shield className="h-3.5 w-3.5 text-rose-400" />
+            <span>{t.navMyTeam}</span>
           </button>
         </nav>
 
@@ -525,10 +574,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         </div>
       </header>
 
-      {/* Compact Secondary Pills Row on Small Landscape Screens */}
-      <div className="relative z-10 mt-1 flex items-center justify-center gap-1.5 md:hidden">
-        <span className="rounded-full bg-slate-100 px-3 py-0.5 text-[11px] font-black text-[#040924]">
-          {lang === 'ar' ? 'الرئيسية' : 'Home'}
+      {/* Compact 5-Section Nav Strip on Small Landscape Screens */}
+      <div className="relative z-10 mt-1 flex flex-wrap items-center justify-center gap-1 md:hidden">
+        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-black text-[#040924]">
+          {t.navHome}
         </span>
         <button
           type="button"
@@ -536,29 +585,43 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             soundEngine.playClick();
             onOpenStandings();
           }}
-          className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-bold text-slate-200"
+          className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-200"
         >
-          {t.standingsTab}
+          {t.navStandings}
         </button>
         <button
           type="button"
           onClick={() => {
             soundEngine.playClick();
-            onOpenBalls();
+            onOpenFreeKicksTraining();
           }}
-          className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-bold text-slate-200"
+          className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-emerald-300"
         >
-          {t.balls}
+          {t.navFreeKicksTraining}
         </button>
         <button
           type="button"
           onClick={() => {
             soundEngine.playClick();
-            onStartGame('streak');
+            onStartDailyAttempt();
           }}
-          className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300"
+          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+            dailyUsed
+              ? 'bg-white/5 text-slate-400'
+              : 'bg-amber-400/20 text-[#facc15]'
+          }`}
         >
-          {t.playStreak} ({saveData.bestStreak})
+          {t.navDailyAttempt}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            soundEngine.playClick();
+            onOpenLocker();
+          }}
+          className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-rose-200"
+        >
+          {t.navMyTeam}
         </button>
       </div>
 
@@ -815,99 +878,40 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         </div>
       )}
 
-      {/* BOTTOM 4 COLORED ACTION TILES (Screenshot #2 eFootball Style: Match, My Team, Energy & Info, Records/Achievements) */}
-      <footer className="relative z-10 mx-auto w-full max-w-4xl">
-        <div className="grid grid-cols-4 gap-2 sm:gap-3.5">
-          {/* 1. Match & Shootout (Cyan Tile + Live Callout) */}
+      {/* BOTTOM STRICT MAX 5 ACTION TILES (LTR order puts Tournaments + Match Info at physical bottom-right!) */}
+      <footer className="relative z-10 mx-auto w-full max-w-5xl">
+        <div dir="ltr" className="grid grid-cols-5 items-end gap-1.5 sm:gap-3">
+          {/* 1. End-of-Season News (Slate/Gold Tile) */}
           <button
             type="button"
             onClick={() => {
               soundEngine.unlock();
               soundEngine.playClick();
-              onStartGame('shootout');
+              setNewsModalOpen(true);
             }}
             className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
           >
-            <span className="mb-1 rounded-md bg-cyan-300 px-2 py-0.5 text-[9px] font-black text-[#040924] shadow sm:text-[10px]">
-              {activeClub
+            <span className="mb-1 max-w-full truncate rounded-md bg-[#d4af37]/20 px-1.5 py-0.5 text-[9px] font-black text-[#f3d26b] sm:px-2 sm:text-[10px]">
+              {saveData.league.division === 2
                 ? lang === 'ar'
-                  ? 'متاح الآن!'
-                  : 'PLAY NOW!'
-                : t.chooseClubAction}
+                  ? 'درجة 2'
+                  : 'Div 2'
+                : lang === 'ar'
+                ? 'درجة 1'
+                : 'Div 1'}
             </span>
-            <div className="flex h-12 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] shadow-[0_8px_22px_rgba(34,211,238,0.35)] transition group-hover:brightness-110 sm:h-14">
-              <Play className="h-6 w-6 fill-white text-white sm:h-7 sm:w-7" />
+            <div className="flex h-11 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#334155] to-[#0f172a] border border-[#d4af37]/40 shadow-[0_8px_22px_rgba(15,23,42,0.5)] transition group-hover:brightness-110 sm:h-13">
+              <Newspaper className="h-5 w-5 text-[#f3d26b] sm:h-6 sm:w-6" />
             </div>
-            <span className="mt-1 truncate text-[11px] font-black text-white sm:text-xs">
-              {lang === 'ar' ? 'المباراة والتسديد' : 'Match'}
+            <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
+              {t.endSeasonNewsShort}
             </span>
-            <span className="hidden truncate text-[10px] font-semibold text-cyan-200/85 sm:block">
-              {t.roundOfLabel}{' '}
-              {Math.min(
-                saveData.league.matchesPlayed + 1,
-                saveData.league.seasonLength
-              )}
-              /{saveData.league.seasonLength}
+            <span className="hidden truncate text-[10px] font-semibold text-amber-200/80 sm:block">
+              {endSeasonNews.length} {lang === 'ar' ? 'أخبار' : 'Reports'}
             </span>
           </button>
 
-          {/* 2. My Team & Transfers (Crimson Rose Tile) */}
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.unlock();
-              soundEngine.playClick();
-              onOpenLocker();
-            }}
-            className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
-          >
-            <span className="mb-1 rounded-md bg-white/10 px-2 py-0.5 text-[9px] font-bold text-rose-200 sm:text-[10px]">
-              {offersCount > 0
-                ? `+${offersCount} ${lang === 'ar' ? 'عروض' : 'Offers'}`
-                : currentRank > 0
-                ? `#${currentRank} ${t.rankShort}`
-                : t.clubsTab}
-            </span>
-            <div className="flex h-12 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#ff3b6b] to-[#be123c] shadow-[0_8px_22px_rgba(244,63,94,0.32)] transition group-hover:brightness-110 sm:h-14">
-              <Shield className="h-6 w-6 text-white sm:h-7 sm:w-7" />
-            </div>
-            <span className="mt-1 truncate text-[11px] font-black text-white sm:text-xs">
-              {lang === 'ar' ? 'فريقي' : 'My Team'}
-            </span>
-            <span className="hidden truncate text-[10px] font-semibold text-slate-300 sm:block">
-              {activeClub
-                ? lang === 'ar'
-                  ? activeClub.shortAr
-                  : activeClub.shortEn
-                : t.freeAgentTitle}
-            </span>
-          </button>
-
-          {/* 3. My Info & Energy/Training (Electric Purple Tile) */}
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.unlock();
-              soundEngine.playClick();
-              onOpenTraining();
-            }}
-            className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
-          >
-            <span className="mb-1 rounded-md bg-white/10 px-2 py-0.5 text-[9px] font-bold text-purple-200 tabular-nums sm:text-[10px]">
-              OVR {effectiveOvr} · {fitness}%
-            </span>
-            <div className="flex h-12 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#c026d3] to-[#7e22ce] shadow-[0_8px_22px_rgba(168,85,247,0.32)] transition group-hover:brightness-110 sm:h-14">
-              <Activity className="h-6 w-6 text-white sm:h-7 sm:w-7" />
-            </div>
-            <span className="mt-1 truncate text-[11px] font-black text-white sm:text-xs">
-              {lang === 'ar' ? 'معلوماتي والطاقة' : 'Info & Energy'}
-            </span>
-            <span className="hidden truncate text-[10px] font-semibold text-slate-300 tabular-nums sm:block">
-              #{playerSlot} · {t.fitnessLabel} {fitness}%
-            </span>
-          </button>
-
-          {/* 4. Scoring & Missions / Achievements (Bottom-Left in RTL + Ready-to-Claim Badge) */}
+          {/* 2. Achievements Room & Trophy Vault (Lime/Green Tile) */}
           <button
             type="button"
             onClick={() => {
@@ -918,7 +922,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
           >
             <span
-              className={`mb-1 rounded-md px-2 py-0.5 text-[9px] font-bold tabular-nums sm:text-[10px] ${
+              className={`mb-1 max-w-full truncate rounded-md px-1.5 py-0.5 text-[9px] font-bold tabular-nums sm:px-2 sm:text-[10px] ${
                 unclaimedMissionsCount > 0
                   ? 'bg-[#d4af37] text-[#040924] font-black'
                   : 'bg-white/10 text-lime-200'
@@ -926,25 +930,144 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             >
               {unclaimedMissionsCount > 0
                 ? `${unclaimedMissionsCount} ${t.readyToClaimLabel}`
-                : `${unlockedAchCount}/${ACHIEVEMENTS.length} ${
-                    lang === 'ar' ? 'مهمة' : 'Tasks'
-                  }`}
+                : `${unlockedAchCount}/${ACHIEVEMENTS.length}`}
             </span>
-            <div className="relative flex h-12 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#a3e635] to-[#16a34a] shadow-[0_8px_22px_rgba(132,204,22,0.3)] transition group-hover:brightness-110 sm:h-14">
-              <Award className="h-6 w-6 text-white sm:h-7 sm:w-7" />
+            <div className="relative flex h-11 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#a3e635] to-[#16a34a] shadow-[0_8px_22px_rgba(132,204,22,0.3)] transition group-hover:brightness-110 sm:h-13">
+              <Award className="h-5 w-5 text-white sm:h-6 sm:w-6" />
               {unclaimedMissionsCount > 0 && (
                 <span className="absolute -top-1.5 -end-1.5 flex h-5 min-w-[20px] items-center justify-center rounded-full border border-white/60 bg-red-600 px-1.5 text-[10px] font-black text-white shadow tabular-nums">
                   {unclaimedMissionsCount}
                 </span>
               )}
             </div>
-            <span className="mt-1 truncate text-[11px] font-black text-white sm:text-xs">
+            <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
               {t.missionsTab}
             </span>
             <span className="hidden truncate text-[10px] font-semibold text-slate-300 tabular-nums sm:block">
-              {saveData.totalGoals} {t.goals} · {saveData.totalSaves} {t.saves}
+              🏆 {saveData.trophies?.length ?? 0} · {saveData.totalGoals} {t.goals}
             </span>
           </button>
+
+          {/* 3. My Team, Energy & Clinic (Purple/Rose Tile) */}
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.unlock();
+              soundEngine.playClick();
+              onOpenTraining();
+            }}
+            className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
+          >
+            <span className="mb-1 max-w-full truncate rounded-md bg-white/10 px-1.5 py-0.5 text-[9px] font-bold text-purple-200 tabular-nums sm:px-2 sm:text-[10px]">
+              OVR {effectiveOvr} · {fitness}%
+            </span>
+            <div className="relative flex h-11 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#c026d3] to-[#be123c] shadow-[0_8px_22px_rgba(190,18,60,0.32)] transition group-hover:brightness-110 sm:h-13">
+              <Activity className="h-5 w-5 text-white sm:h-6 sm:w-6" />
+              {injuryStatus !== 'healthy' && (
+                <span className="absolute -top-1 -end-1 h-3.5 w-3.5 rounded-full border border-white bg-red-600 shadow" />
+              )}
+            </div>
+            <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
+              {t.navMyTeam}
+            </span>
+            <span className="hidden truncate text-[10px] font-semibold text-slate-300 tabular-nums sm:block">
+              #{playerSlot} · {offersCount > 0 ? `+${offersCount}` : currentRank > 0 ? `#${currentRank}` : t.clubsTab}
+            </span>
+          </button>
+
+          {/* 4. Daily Attempt (24h rolling auto-reset · NO club-vs-club) */}
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.unlock();
+              soundEngine.playClick();
+              onStartDailyAttempt();
+            }}
+            className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
+          >
+            <span
+              className={`mb-1 max-w-full truncate rounded-md px-1.5 py-0.5 text-[9px] font-black tabular-nums sm:px-2 sm:text-[10px] ${
+                dailyUsed
+                  ? 'bg-white/10 text-slate-300'
+                  : 'bg-[#facc15] text-[#040924]'
+              }`}
+            >
+              {dailyUsed ? dailyCountdownText : t.dailyAvailableBadge}
+            </span>
+            <div
+              className={`flex h-11 w-full items-center justify-center rounded-2xl shadow-[0_8px_22px_rgba(245,158,11,0.32)] transition group-hover:brightness-110 sm:h-13 ${
+                dailyUsed
+                  ? 'bg-gradient-to-br from-slate-600 to-slate-800 opacity-85'
+                  : 'bg-gradient-to-br from-[#fbbf24] to-[#d97706]'
+              }`}
+            >
+              <CalendarCheck className="h-5 w-5 text-white sm:h-6 sm:w-6" />
+            </div>
+            <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
+              {t.navDailyAttempt}
+            </span>
+            <span className="hidden truncate text-[10px] font-semibold text-amber-200/80 tabular-nums sm:block">
+              {dailyUsed
+                ? `${t.dailyCountdownPrefix} ${dailyCountdownText}`
+                : lang === 'ar'
+                ? 'ركلة واحدة · +10 كوينز'
+                : '1 Kick · +10 Coins'}
+            </span>
+          </button>
+
+          {/* 5. Physical Bottom-Right: Pre-Match Info Badge RIGHT ABOVE Tournaments/Match Entry */}
+          <div className="relative flex flex-col items-stretch">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.unlock();
+                soundEngine.playClick();
+                onStartGame('shootout');
+              }}
+              dir={lang === 'ar' ? 'rtl' : 'ltr'}
+              className="mb-1 flex flex-col rounded-xl border border-cyan-300/45 bg-[#071538]/95 px-2 py-1 text-start shadow-md hover:border-[#facc15] transition active:scale-95"
+            >
+              <div className="flex items-center justify-between gap-1 text-[9px] font-black text-[#facc15] truncate">
+                <span className="truncate">{t.premierLeagueName}</span>
+                <span className="shrink-0 text-cyan-200 tabular-nums">
+                  {t.roundOfLabel}{' '}
+                  {Math.min(
+                    saveData.league.matchesPlayed + 1,
+                    saveData.league.seasonLength
+                  )}
+                  /{saveData.league.seasonLength}
+                </span>
+              </div>
+              <div className="truncate text-[10px] font-black text-white">
+                {activeClub && nextOpponentClub
+                  ? `${lang === 'ar' ? activeClub.shortAr : activeClub.shortEn} VS ${
+                      lang === 'ar' ? nextOpponentClub.shortAr : nextOpponentClub.shortEn
+                    }`
+                  : t.chooseClubAction}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.unlock();
+                soundEngine.playClick();
+                onOpenTournaments();
+              }}
+              className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
+            >
+              <div className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] shadow-[0_8px_22px_rgba(34,211,238,0.38)] transition group-hover:brightness-110 sm:h-13">
+                <Trophy className="h-4 w-4 text-[#fef08a] sm:h-5 sm:w-5" />
+                <Play className="h-4 w-4 fill-white text-white sm:h-5 sm:w-5" />
+              </div>
+              <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
+                {t.navTournaments}
+              </span>
+              <span className="hidden truncate text-[10px] font-semibold text-cyan-200/85 sm:block">
+                {lang === 'ar' ? '4 بطولات رسمية' : '4 Competitions'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Quiet Attribution Line */}
@@ -959,6 +1082,69 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </span>
         </div>
       </footer>
+
+      {/* END-OF-SEASON NEWS MODAL */}
+      {newsModalOpen && (
+        <div
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-[72] flex items-center justify-center bg-black/85 p-3 sm:p-5"
+        >
+          <div className="w-full max-w-2xl rounded-2xl border border-[#d4af37]/45 bg-[#0a1226] p-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <Newspaper className="h-5 w-5 text-[#f3d26b]" />
+                <h3 className="text-base font-black text-white">
+                  {t.endSeasonNewsTitle}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  setNewsModalOpen(false);
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-3 space-y-2.5 max-h-[60vh] overflow-y-auto">
+              {endSeasonNews.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-white/[0.04] p-3"
+                >
+                  <span
+                    className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: item.accentColor }}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-block rounded bg-white/10 px-2 py-0.5 text-[10px] font-black text-cyan-200">
+                      {lang === 'ar' ? item.tagAr : item.tagEn}
+                    </span>
+                    <p className="mt-1 text-xs font-bold leading-relaxed text-slate-100">
+                      {lang === 'ar' ? item.headlineAr : item.headlineEn}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  setNewsModalOpen(false);
+                  onOpenStandings();
+                }}
+                className="rounded-xl bg-[#d4af37] px-4 py-2 text-xs font-black text-[#040924] hover:bg-[#f0cd5e]"
+              >
+                {t.viewStandings}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* FULL-SCREEN LEGEND DETAIL PAGE (Opened on Clicking Any Star Card) */}
       {selectedLegend && (

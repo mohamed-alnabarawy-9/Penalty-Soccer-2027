@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  CalendarCheck,
   Check,
   ChevronLeft,
   ChevronRight,
   Coins,
+  Crosshair,
   FastForward,
   ListOrdered,
   Maximize2,
@@ -15,6 +18,8 @@ import {
   RotateCcw,
   Settings,
   Shield,
+  Target,
+  Timer,
   Trophy,
   Users,
   Volume2,
@@ -33,6 +38,7 @@ import { soundEngine } from '../game/sound';
 import { Stadium3DRenderer } from '../game/stadium3d';
 import {
   BanRecord,
+  ChallengeLaunchConfig,
   DiveDirection,
   GameMode,
   MatchHudState,
@@ -52,10 +58,14 @@ export interface MatchSummaryPayload {
   matchGoalsByPlayer: number;
   matchSavesByPlayer: number;
   matchBestSaveScore: number;
+  crossbarHitsCount?: number;
+  targetHitsCount?: number;
+  freeKickLevel?: number;
 }
 
 interface GameViewProps {
   mode: GameMode;
+  challengeConfig?: ChallengeLaunchConfig | null;
   saveData: SaveData;
   onExitToMenu: () => void;
   onExitToStandings: () => void;
@@ -78,6 +88,7 @@ interface GameViewProps {
 
 export const GameView: React.FC<GameViewProps> = ({
   mode,
+  challengeConfig = null,
   saveData,
   onExitToMenu,
   onExitToStandings,
@@ -94,7 +105,7 @@ export const GameView: React.FC<GameViewProps> = ({
   const strikerLabelRef = useRef<HTMLDivElement | null>(null);
   const keeperLabelRef = useRef<HTMLDivElement | null>(null);
   const shootPointerId = useRef<number | null>(null);
-  const aimPointerId = useRef<number | null>(null);
+  const aimHoldPointerRef = useRef<boolean>(false);
   const swipeStart = useRef<{ id: number; x: number; y: number } | null>(null);
 
   const [paused, setPaused] = useState(false);
@@ -117,22 +128,69 @@ export const GameView: React.FC<GameViewProps> = ({
         EGYPTIAN_CLUBS[0]
       );
     }
+    if (mode === 'cup' && saveData.league.cupOpponentId) {
+      return (
+        EGYPTIAN_CLUBS.find((c) => c.id === saveData.league.cupOpponentId) ||
+        EGYPTIAN_CLUBS.find((c) => c.id !== club.id) ||
+        EGYPTIAN_CLUBS[0]
+      );
+    }
+    if (mode === 'super_cup' && saveData.league.superCupOpponentId) {
+      return (
+        EGYPTIAN_CLUBS.find((c) => c.id === saveData.league.superCupOpponentId) ||
+        EGYPTIAN_CLUBS.find((c) => c.id !== club.id) ||
+        EGYPTIAN_CLUBS[0]
+      );
+    }
+    if (mode === 'league_cup' && saveData.league.leagueCupOpponentId) {
+      return (
+        EGYPTIAN_CLUBS.find((c) => c.id === saveData.league.leagueCupOpponentId) ||
+        EGYPTIAN_CLUBS.find((c) => c.id !== club.id) ||
+        EGYPTIAN_CLUBS[0]
+      );
+    }
     const others = EGYPTIAN_CLUBS.filter((c) => c.id !== club.id);
     return others[Math.floor(Math.random() * others.length)] || EGYPTIAN_CLUBS[0];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [club.id, mode, matchNonce]);
+  }, [
+    club.id,
+    mode,
+    matchNonce,
+    saveData.league.cupOpponentId,
+    saveData.league.superCupOpponentId,
+    saveData.league.leagueCupOpponentId,
+  ]);
 
   const ballSkin =
     BALLS.find((b) => b.id === saveData.selectedBallId) || BALLS[0];
 
+  const initialTotalRounds =
+    mode === 'freekick'
+      ? challengeConfig?.freeKick?.kicksTotal ?? 3
+      : mode === 'clutch_match'
+      ? 3
+      : mode === 'daily'
+      ? 1
+      : mode === 'timed_targets'
+      ? 99
+      : 5;
+
+  const isTwoSidedInit =
+    mode === 'shootout' ||
+    mode === 'cup' ||
+    mode === 'super_cup' ||
+    mode === 'league_cup' ||
+    mode === 'clutch_match';
+
   const [hud, setHud] = useState<MatchHudState>({
     mode,
-    role: 'shoot',
+    role: mode === 'keeper_duel' ? 'save' : 'shoot',
     round: 1,
+    totalRounds: initialTotalRounds,
     playerScore: 0,
     aiScore: 0,
-    playerHistory: Array(5).fill('pending'),
-    aiHistory: Array(5).fill('pending'),
+    playerHistory: Array(initialTotalRounds === 99 ? 5 : initialTotalRounds).fill('pending'),
+    aiHistory: Array(initialTotalRounds === 99 ? 5 : initialTotalRounds).fill('pending'),
     streakCount: 0,
     banner: null,
     phase: 'prematch_vs',
@@ -148,7 +206,7 @@ export const GameView: React.FC<GameViewProps> = ({
     activeTakerNumber: 10,
     activeTakerSlot: 1,
     playerKickSlot: 5,
-    isPlayerKickTurn: mode === 'streak',
+    isPlayerKickTurn: !isTwoSidedInit && mode !== 'keeper_duel',
     playerRating: club.rating,
     playerOverall: getEffectiveOverall(saveData.playerProfile),
     fitness: Math.round(saveData.playerProfile.fitness),
@@ -158,12 +216,16 @@ export const GameView: React.FC<GameViewProps> = ({
         : saveData.playerProfile.fitness < 60
         ? 'tired'
         : 'peak',
+    injuryStatus: saveData.playerProfile.injuryStatus ?? 'healthy',
     opponentRating: opponentClub.rating,
     keeperName: '',
     playerReaction: 'none',
     keeperReaction: 'none',
     strikerLabelPos: null,
     keeperLabelPos: null,
+    challengeTimeLeft: mode === 'timed_targets' ? 45 : 0,
+    freeKickLevel: challengeConfig?.freeKick?.level ?? 1,
+    freeKickHasWall: Boolean(challengeConfig?.freeKick?.hasWall),
   });
 
   const clubRef = useRef(club);
@@ -228,6 +290,9 @@ export const GameView: React.FC<GameViewProps> = ({
                 matchGoalsByPlayer: engine.matchGoalsByPlayer,
                 matchSavesByPlayer: engine.matchSavesByPlayer,
                 matchBestSaveScore: engine.matchBestSaveScore,
+                crossbarHitsCount: engine.crossbarHitsCount,
+                targetHitsCount: engine.targetHitsCount,
+                freeKickLevel: engine.freeKickLevel,
               }
             : undefined
         )
@@ -237,7 +302,8 @@ export const GameView: React.FC<GameViewProps> = ({
       clubRef.current,
       oppRef.current,
       profileRef.current,
-      registeredNameRef.current
+      registeredNameRef.current,
+      challengeConfig ?? null
     );
     engineRef.current = engine;
 
@@ -306,7 +372,7 @@ export const GameView: React.FC<GameViewProps> = ({
       soundEngine.setThemeDucking(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, matchNonce]);
+  }, [mode, matchNonce, challengeConfig]);
 
   useEffect(() => {
     if (engineRef.current) {
@@ -314,9 +380,9 @@ export const GameView: React.FC<GameViewProps> = ({
     }
   }, [lang, t]);
 
-  // Auto-redirect to League Standings & Transfer Market after Shootout ends
+  // Auto-redirect to League/Cup Standings after League Shootout or Egypt Cup ends
   useEffect(() => {
-    if (hud.phase !== 'match_over' || mode !== 'shootout') {
+    if (hud.phase !== 'match_over' || (mode !== 'shootout' && mode !== 'cup')) {
       setRedirectSec(3);
       return;
     }
@@ -351,6 +417,9 @@ export const GameView: React.FC<GameViewProps> = ({
           if (keys.has('ArrowDown') || keys.has('KeyS')) dy += 0.045;
           if (dx !== 0 || dy !== 0) {
             eng.nudgeAim(dx * 2.2, -dy * 1.5);
+            if (dx !== 0) {
+              eng.adjustCurve(Math.sign(dx) * 0.024);
+            }
           }
         } else if (eng.role === 'save' && eng.phase === 'aiming') {
           if (keys.has('ArrowLeft') || keys.has('KeyA')) {
@@ -533,16 +602,9 @@ export const GameView: React.FC<GameViewProps> = ({
       banCallbackRef.current(trustBan);
       return;
     }
-    if (
-      hud.role === 'shoot' &&
-      hud.isPlayerKickTurn &&
-      (hud.phase === 'aiming' || hud.phase === 'charging')
-    ) {
-      const pt = renderer3dRef.current?.screenToGoalPoint(e.clientX, e.clientY);
-      if (pt) {
-        aimPointerId.current = e.pointerId;
-        engineRef.current?.setAimTarget(pt.x, pt.y);
-      }
+    // Joystick-Only Aiming when shooting: ignore canvas taps for aiming
+    if (hud.role === 'shoot') {
+      aimHoldPointerRef.current = false;
       return;
     }
     if (hud.role !== 'save' || !hud.canControl) return;
@@ -560,13 +622,6 @@ export const GameView: React.FC<GameViewProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (aimPointerId.current === e.pointerId) {
-      const pt = renderer3dRef.current?.screenToGoalPoint(e.clientX, e.clientY);
-      if (pt) {
-        engineRef.current?.setAimTarget(pt.x, pt.y);
-      }
-      return;
-    }
     if (
       hud.role !== 'save' ||
       !swipeStart.current ||
@@ -601,9 +656,7 @@ export const GameView: React.FC<GameViewProps> = ({
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (aimPointerId.current === e.pointerId) {
-      aimPointerId.current = null;
-    }
+    aimHoldPointerRef.current = false;
     if (swipeStart.current?.id === e.pointerId) {
       swipeStart.current = null;
     }
@@ -756,13 +809,51 @@ export const GameView: React.FC<GameViewProps> = ({
               <Activity className="h-3 w-3" />
               OVR {hud.playerOverall} · {hud.fitness}%
             </span>
+            {hud.injuryStatus !== 'healthy' && (
+              <span className="hidden items-center gap-0.5 rounded bg-red-600/80 px-1.5 py-0.5 text-[9px] font-black text-white md:flex">
+                <AlertTriangle className="h-2.5 w-2.5" />
+                <span>
+                  {hud.injuryStatus === 'injured'
+                    ? lang === 'ar'
+                      ? 'مصاب'
+                      : 'Injured'
+                    : lang === 'ar'
+                    ? 'إجهاد'
+                    : 'Strain'}
+                </span>
+              </span>
+            )}
           </div>
         </div>
 
-        {/* Center: Compact Scoreboard */}
-        {hud.mode === 'shootout' ? (
+        {/* Center: Compact Scoreboard (Multi-Mode) */}
+        {hud.mode === 'shootout' ||
+        hud.mode === 'cup' ||
+        hud.mode === 'super_cup' ||
+        hud.mode === 'league_cup' ||
+        hud.mode === 'clutch_match' ? (
           <div className="flex flex-col items-center">
             <div className="flex items-center gap-2.5 rounded-lg border border-[#d4af37]/45 bg-[#07080b]/82 px-3 py-1 shadow-md">
+              {hud.mode === 'cup' && (
+                <span className="hidden rounded bg-[#d4af37] px-1.5 py-0.5 text-[9px] font-black text-[#07080b] sm:inline">
+                  {t.egyptCupBadge}
+                </span>
+              )}
+              {hud.mode === 'super_cup' && (
+                <span className="hidden rounded bg-sky-400 px-1.5 py-0.5 text-[9px] font-black text-[#07080b] sm:inline">
+                  {t.superCupBadge}
+                </span>
+              )}
+              {hud.mode === 'league_cup' && (
+                <span className="hidden rounded bg-purple-400 px-1.5 py-0.5 text-[9px] font-black text-[#07080b] sm:inline">
+                  {t.leagueCupBadge}
+                </span>
+              )}
+              {hud.mode === 'clutch_match' && (
+                <span className="hidden rounded bg-rose-500 px-1.5 py-0.5 text-[9px] font-black text-white sm:inline">
+                  3v3
+                </span>
+              )}
               <div className="flex items-center gap-1.5">
                 <span
                   className="h-2.5 w-2.5 rounded-full border border-white/50"
@@ -775,7 +866,7 @@ export const GameView: React.FC<GameViewProps> = ({
                   </span>
                 </span>
                 <div className="hidden items-center gap-1 sm:flex">
-                  {hud.playerHistory.map((st, i) => (
+                  {hud.playerHistory.slice(0, hud.totalRounds).map((st, i) => (
                     <span
                       key={i}
                       className={`h-2 w-2 rounded-full border ${
@@ -783,7 +874,8 @@ export const GameView: React.FC<GameViewProps> = ({
                           ? 'border-emerald-300 bg-emerald-400'
                           : st === 'miss'
                           ? 'border-red-300 bg-red-500'
-                          : i === (hud.round - 1) % 5 && hud.role === 'shoot'
+                          : i === (hud.round - 1) % Math.max(1, hud.totalRounds) &&
+                            hud.role === 'shoot'
                           ? 'border-[#f3d26b] bg-[#d4af37]/40'
                           : 'border-white/30 bg-transparent'
                       }`}
@@ -798,7 +890,7 @@ export const GameView: React.FC<GameViewProps> = ({
 
               <div className="flex items-center gap-1.5">
                 <div className="hidden items-center gap-1 sm:flex">
-                  {hud.aiHistory.map((st, i) => (
+                  {hud.aiHistory.slice(0, hud.totalRounds).map((st, i) => (
                     <span
                       key={i}
                       className={`h-2 w-2 rounded-full border ${
@@ -806,7 +898,8 @@ export const GameView: React.FC<GameViewProps> = ({
                           ? 'border-emerald-300 bg-emerald-400'
                           : st === 'miss'
                           ? 'border-red-300 bg-red-500'
-                          : i === (hud.round - 1) % 5 && hud.role === 'save'
+                          : i === (hud.round - 1) % Math.max(1, hud.totalRounds) &&
+                            hud.role === 'save'
                           ? 'border-emerald-300 bg-emerald-400/40'
                           : 'border-white/30 bg-transparent'
                       }`}
@@ -842,7 +935,7 @@ export const GameView: React.FC<GameViewProps> = ({
                 <span className="rounded bg-black/70 px-2 py-0.5">
                   {hud.isSuddenDeath
                     ? t.suddenDeath
-                    : `${t.round} ${hud.round}/5`}
+                    : `${t.round} ${hud.round}/${hud.totalRounds}`}
                   {hud.activeTakerName
                     ? ` · ${hud.activeTakerName} (${hud.activeTakerSlot}/5)`
                     : ''}
@@ -851,17 +944,76 @@ export const GameView: React.FC<GameViewProps> = ({
             )}
           </div>
         ) : (
-          <div className="flex items-center gap-3 rounded-lg border border-[#d4af37]/45 bg-[#07080b]/82 px-3 py-1 shadow-md">
-            <span className="text-[11px] font-bold text-slate-200">
-              {t.streakLabel}:{' '}
-              <strong className="font-display text-base text-[#4ade80] tabular-nums">
-                {hud.streakCount}
-              </strong>
-            </span>
-            <span className="text-slate-600">·</span>
-            <span className="flex items-center gap-1 text-[11px] font-bold text-[#f3d26b] tabular-nums">
-              <Coins className="h-3 w-3" />+{hud.coinsEarnedThisMatch}
-            </span>
+          <div className="flex flex-wrap items-center justify-center gap-2 rounded-lg border border-[#d4af37]/45 bg-[#07080b]/82 px-3 py-1 shadow-md">
+            {hud.mode === 'timed_targets' && (
+              <>
+                <span className="flex items-center gap-1 text-[11px] font-black text-cyan-300 tabular-nums">
+                  <Timer className="h-3.5 w-3.5" />
+                  {Math.max(0, Math.ceil(hud.challengeTimeLeft))}
+                  {t.secondsShort}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className="flex items-center gap-1 text-[11px] font-black text-emerald-300 tabular-nums">
+                  <Target className="h-3.5 w-3.5" />
+                  {t.targetsHitLabel}: {hud.playerScore}/4
+                </span>
+              </>
+            )}
+            {hud.mode === 'freekick' && (
+              <>
+                <span className="flex items-center gap-1 text-[11px] font-black text-emerald-300 tabular-nums">
+                  <Crosshair className="h-3.5 w-3.5" />
+                  {t.freeKickLevelLabel} #{hud.freeKickLevel}
+                </span>
+                <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                  {hud.freeKickHasWall ? t.wallOnLabel : t.wallOffLabel}
+                </span>
+                <span className="font-display text-sm font-black text-white tabular-nums">
+                  {hud.playerScore}/{hud.totalRounds} ({t.round} {hud.round}/{hud.totalRounds})
+                </span>
+              </>
+            )}
+            {hud.mode === 'crossbar' && (
+              <>
+                <span className="flex items-center gap-1 text-[11px] font-black text-amber-300">
+                  <Target className="h-3.5 w-3.5" />
+                  {t.crossbarChallengeTitle}
+                </span>
+                <span className="font-display text-sm font-black text-white tabular-nums">
+                  {hud.playerScore}/2 · {t.round} {hud.round}/{hud.totalRounds}
+                </span>
+              </>
+            )}
+            {hud.mode === 'keeper_duel' && (
+              <>
+                <span className="flex items-center gap-1 text-[11px] font-black text-emerald-300">
+                  <Shield className="h-3.5 w-3.5" />
+                  {t.keeperDuelTitle}
+                </span>
+                <span className="font-display text-sm font-black text-white tabular-nums">
+                  {hud.playerScore}/3 · {t.round} {hud.round}/{hud.totalRounds}
+                </span>
+              </>
+            )}
+            {hud.mode === 'daily' && (
+              <>
+                <span className="flex items-center gap-1 text-[11px] font-black text-[#facc15]">
+                  <CalendarCheck className="h-3.5 w-3.5" />
+                  {t.playDaily}
+                </span>
+                <span className="rounded bg-[#facc15]/20 px-1.5 py-0.5 text-[10px] font-black text-[#facc15]">
+                  +10 {t.coins}
+                </span>
+              </>
+            )}
+            {hud.mode !== 'daily' && (
+              <>
+                <span className="text-slate-600">·</span>
+                <span className="flex items-center gap-1 text-[11px] font-bold text-[#f3d26b] tabular-nums">
+                  <Coins className="h-3 w-3" />+{hud.coinsEarnedThisMatch}
+                </span>
+              </>
+            )}
           </div>
         )}
 
@@ -933,7 +1085,25 @@ export const GameView: React.FC<GameViewProps> = ({
         >
           <div className="animate-banner-pop flex w-full max-w-2xl flex-col items-center rounded-2xl border-2 border-[#d4af37]/65 bg-gradient-to-b from-[#0c1630] via-[#091124] to-[#060b18] px-5 py-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)]">
             <span className="rounded-md border border-cyan-400/45 bg-cyan-950/60 px-3 py-0.5 text-[11px] font-black tracking-wide text-cyan-200">
-              {t.matchPresentationBadge}
+              {mode === 'super_cup'
+                ? `${t.superCupTitle} · ${t.cupFinalLabel}`
+                : mode === 'league_cup'
+                ? `${t.leagueCupTitle} · ${
+                    saveData.league.leagueCupRound === 'sf'
+                      ? t.cupSfLabel
+                      : saveData.league.leagueCupRound === 'final'
+                      ? t.cupFinalLabel
+                      : t.cupQfLabel
+                  }`
+                : mode === 'cup'
+                ? `${t.egyptCupBadge} · ${
+                    saveData.league.cupRound === 'sf'
+                      ? t.cupSfLabel
+                      : saveData.league.cupRound === 'final'
+                      ? t.cupFinalLabel
+                      : t.cupQfLabel
+                  }`
+                : t.matchPresentationBadge}
             </span>
 
             <div className="mt-4 grid w-full grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-6">
@@ -1199,8 +1369,9 @@ export const GameView: React.FC<GameViewProps> = ({
                 : 'border-red-400/60 bg-red-950/85 text-red-200'
             }`}
           >
-            {t.turnNowClub} {shootingClubFull} {turnTeamTag} · #
-            {hud.activeTakerNumber} {hud.activeTakerName}
+            {isTwoSidedInit
+              ? `${t.turnNowClub} ${shootingClubFull} ${turnTeamTag} · #${hud.activeTakerNumber} ${hud.activeTakerName}`
+              : `#${hud.activeTakerNumber} ${hud.activeTakerName} · ${t.freeKickLevelLabel} #${hud.freeKickLevel}`}
           </div>
         </div>
       )}
@@ -1212,8 +1383,11 @@ export const GameView: React.FC<GameViewProps> = ({
           <>
             <div
               dir="ltr"
-              className="fixed bottom-2.5 left-2.5 z-20 sm:bottom-4 sm:left-5"
+              className="fixed bottom-2.5 left-2.5 z-20 flex flex-col items-start gap-1.5 sm:bottom-4 sm:left-5"
             >
+              <span className="pointer-events-none rounded-md border border-cyan-400/35 bg-[#07080b]/85 px-2.5 py-0.5 text-[10px] font-extrabold text-cyan-200 shadow">
+                {t.aimHint}
+              </span>
               <PlayStationDpad
                 disabled={!hud.canControl}
                 onDirectionChange={(dx, dy) =>
@@ -1567,32 +1741,62 @@ export const GameView: React.FC<GameViewProps> = ({
             </div>
 
             <h2 className="text-xl font-black text-white sm:text-2xl">
-              {hud.matchWinner === 'player' ? t.victory : t.defeat}
+              {mode === 'daily'
+                ? hud.matchWinner === 'player'
+                  ? t.dailyScoredMsg
+                  : t.dailyMissedMsg
+                : hud.matchWinner === 'player'
+                ? t.victory
+                : t.defeat}
             </h2>
 
-            <div className="my-3 flex items-center justify-center gap-6 border-y border-white/10 py-2.5">
-              <div>
-                <div className="text-xs font-bold text-[#f3d26b]">
-                  {myClubShort}
+            {mode === 'daily' ? (
+              <div className="my-3 flex items-center justify-center gap-2 border-y border-white/10 py-3">
+                <Coins className="h-5 w-5 text-[#facc15]" />
+                <span className="font-display text-2xl font-black text-[#f3d26b] tabular-nums">
+                  {hud.matchWinner === 'player' ? '+10' : '0'} {t.coins}
+                </span>
+              </div>
+            ) : !isTwoSidedInit ? (
+              <div className="my-3 flex items-center justify-center gap-3 border-y border-white/10 py-2.5">
+                <span className="text-xs font-extrabold text-cyan-200">
+                  {mode === 'freekick'
+                    ? `${t.freeKickLevelLabel} #${hud.freeKickLevel}`
+                    : mode === 'crossbar'
+                    ? t.crossbarChallengeTitle
+                    : mode === 'timed_targets'
+                    ? t.timedTargetsTitle
+                    : t.keeperDuelTitle}
+                </span>
+                <span className="font-display text-2xl font-black text-[#f3d26b] tabular-nums">
+                  {hud.playerScore} / {mode === 'timed_targets' ? 4 : hud.totalRounds}
+                </span>
+              </div>
+            ) : (
+              <div className="my-3 flex items-center justify-center gap-6 border-y border-white/10 py-2.5">
+                <div>
+                  <div className="text-xs font-bold text-[#f3d26b]">
+                    {myClubShort}
+                  </div>
+                  <div className="font-display text-3xl font-black text-white tabular-nums">
+                    {hud.playerScore}
+                  </div>
                 </div>
-                <div className="font-display text-3xl font-black text-white tabular-nums">
-                  {hud.playerScore}
+                <div className="font-display text-xl font-bold text-slate-500">
+                  -
+                </div>
+                <div>
+                  <div className="text-xs font-bold text-slate-400">
+                    {oppClubShort}
+                  </div>
+                  <div className="font-display text-3xl font-black text-white tabular-nums">
+                    {hud.aiScore}
+                  </div>
                 </div>
               </div>
-              <div className="font-display text-xl font-bold text-slate-500">
-                -
-              </div>
-              <div>
-                <div className="text-xs font-bold text-slate-400">
-                  {oppClubShort}
-                </div>
-                <div className="font-display text-3xl font-black text-white tabular-nums">
-                  {hud.aiScore}
-                </div>
-              </div>
-            </div>
+            )}
 
-            {hud.matchWinner === 'player' && (
+            {mode !== 'daily' && hud.matchWinner === 'player' && (
               <div className="animate-banner-pop mb-2.5 flex items-center justify-between rounded-xl border border-[#d4af37]/70 bg-gradient-to-r from-[#d4af37]/20 via-[#f4ce65]/25 to-[#d4af37]/20 px-4 py-2">
                 <span className="text-xs font-extrabold text-white">
                   {t.winBonusLabel}
@@ -1642,7 +1846,7 @@ export const GameView: React.FC<GameViewProps> = ({
             <div className="mb-3 flex items-center justify-center gap-4 text-xs font-bold text-slate-300 tabular-nums">
               <span className="flex items-center gap-1 text-[#f3d26b]">
                 <Coins className="h-3.5 w-3.5 text-[#d4af37]" />
-                {t.earnedCoins}: +{hud.coinsEarnedThisMatch}
+                {t.earnedCoins}: +{mode === 'daily' ? (hud.matchWinner === 'player' ? 10 : 0) : hud.coinsEarnedThisMatch}
               </span>
               <span className="text-slate-600">·</span>
               <span className="text-white">
@@ -1650,48 +1854,64 @@ export const GameView: React.FC<GameViewProps> = ({
               </span>
             </div>
 
-            {mode === 'shootout' && (
+            {(mode === 'shootout' || mode === 'cup') && (
               <div className="mb-3 text-[11px] font-bold text-emerald-300 tabular-nums">
                 {t.redirectingStandings} {redirectSec}
                 {t.secondsShort}...
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
-              {mode === 'shootout' ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.playClick();
-                    onExitToStandings();
-                  }}
-                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#d4af37] px-2 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] transition sm:text-sm"
-                >
-                  <ListOrdered className="h-4 w-4" />
-                  <span>{t.viewStandings}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleRestart}
-                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#d4af37] px-2 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] transition sm:text-sm"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  <span>{t.newChallenge}</span>
-                </button>
-              )}
-
+            {mode === 'daily' ? (
               <button
                 type="button"
                 onClick={() => {
                   soundEngine.playClick();
                   onExitToMenu();
                 }}
-                className="flex min-h-[42px] items-center justify-center rounded-xl border border-white/15 bg-white/5 text-xs font-bold text-white hover:bg-white/10 transition sm:text-sm"
+                className="flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#d4af37] text-sm font-black text-[#07080b] hover:bg-[#f0cd5e] transition"
               >
                 {t.mainMenu}
               </button>
-            </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                {mode === 'shootout' ||
+                mode === 'cup' ||
+                mode === 'super_cup' ||
+                mode === 'league_cup' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      onExitToStandings();
+                    }}
+                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#d4af37] px-2 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] transition sm:text-sm"
+                  >
+                    <ListOrdered className="h-4 w-4" />
+                    <span>{t.viewStandings}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleRestart}
+                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#d4af37] px-2 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] transition sm:text-sm"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    <span>{t.newChallenge}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onExitToMenu();
+                  }}
+                  className="flex min-h-[42px] items-center justify-center rounded-xl border border-white/15 bg-white/5 text-xs font-bold text-white hover:bg-white/10 transition sm:text-sm"
+                >
+                  {t.mainMenu}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

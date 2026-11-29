@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  Calendar,
   Check,
   Coins,
   Crown,
@@ -12,8 +13,11 @@ import {
   HeartPulse,
   ListOrdered,
   Lock,
+  Medal,
+  Play,
   Shield,
   Sparkles,
+  Stethoscope,
   Trophy,
   Zap,
 } from 'lucide-react';
@@ -24,26 +28,26 @@ import {
   EGYPTIAN_CLUBS,
   getEffectiveOverall,
   getFitnessRecoveryCost,
+  getInjuryTreatmentCost,
   getShotUpgradeCost,
   getStaminaUpgradeCost,
+  SEASONAL_MISSIONS,
   STARTER_CLUB_IDS,
   TEXT,
+  WEEKLY_MISSIONS,
 } from '../data/customization';
 import { soundEngine } from '../game/sound';
-import { Language, SaveData } from '../types/game';
+import { Language, MissionDef, SaveData } from '../types/game';
 import {
   getAchievementProgress,
+  getMissionProgress,
   getPreTransferNews,
-  getUnclaimedAchievementsCount,
+  getUnclaimedMissionsAndAchievementsCount,
+  isContractLocked,
   sortStandings,
 } from '../utils/storage';
 
-export type LockerTab =
-  | 'training'
-  | 'clubs'
-  | 'standings'
-  | 'balls'
-  | 'achievements';
+export type LockerTab = 'training' | 'clubs' | 'standings' | 'achievements';
 
 interface LockerModalProps {
   lang: Language;
@@ -55,10 +59,14 @@ interface LockerModalProps {
   onUpgradeShot: () => void;
   onUpgradeStamina: () => void;
   onRecoverFitness: () => void;
+  onTreatInjury: () => void;
   onBuyOrEquipBall: (ballId: string) => void;
   onStartNewSeason: () => void;
   onClaimAchievement: (id: string) => void;
   onClaimAllAchievements: () => void;
+  onClaimWeeklyMission: (mission: MissionDef) => void;
+  onClaimSeasonalMission: (mission: MissionDef) => void;
+  onPlayCupMatch: () => void;
   onUpdatePlayerName: (name: string) => void;
   onOpenPodium?: () => void;
 }
@@ -73,10 +81,14 @@ export const LockerModal: React.FC<LockerModalProps> = ({
   onUpgradeShot,
   onUpgradeStamina,
   onRecoverFitness,
+  onTreatInjury,
   onBuyOrEquipBall,
   onStartNewSeason,
   onClaimAchievement,
   onClaimAllAchievements,
+  onClaimWeeklyMission,
+  onClaimSeasonalMission,
+  onPlayCupMatch,
   onUpdatePlayerName,
   onOpenPodium,
 }) => {
@@ -103,6 +115,8 @@ export const LockerModal: React.FC<LockerModalProps> = ({
   const shotCost = getShotUpgradeCost(profile.shotPowerLevel);
   const staminaCost = getStaminaUpgradeCost(profile.staminaLevel);
   const recoveryCost = getFitnessRecoveryCost(profile.fitness);
+  const injuryCost = getInjuryTreatmentCost(profile);
+  const injuryStatus = profile.injuryStatus ?? 'healthy';
   const takerLineup = computeTakerLineup(
     activeClub,
     effectiveOvr,
@@ -117,6 +131,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
     (c) => !STARTER_CLUB_IDS.includes(c.id)
   );
   const isFreeAgent = !saveData.selectedClubId;
+  const contractLocked = isContractLocked(saveData);
 
   const sortedStandings = sortStandings(saveData.league.standings);
   const clubLookup = new Map(EGYPTIAN_CLUBS.map((c) => [c.id, c]));
@@ -124,14 +139,26 @@ export const LockerModal: React.FC<LockerModalProps> = ({
     saveData.league.matchesPlayed >= saveData.league.seasonLength;
 
   const transferOffers = saveData.league.transferOffers ?? [];
-  const unclaimedAchCount = getUnclaimedAchievementsCount(saveData);
+  const unclaimedAchCount = getUnclaimedMissionsAndAchievementsCount(
+    saveData,
+    WEEKLY_MISSIONS,
+    SEASONAL_MISSIONS
+  );
   const claimedAchSet = new Set(saveData.claimedAchievements || []);
+  const claimedWeeklySet = new Set(saveData.claimedWeeklyMissions || []);
+  const claimedSeasonalSet = new Set(saveData.claimedSeasonalMissions || []);
+
+  const cupRound = saveData.league.cupRound ?? 'qf';
+  const cupOpponent = clubLookup.get(saveData.league.cupOpponentId);
+  const cupActive = cupRound === 'qf' || cupRound === 'sf' || cupRound === 'final';
+  const division = saveData.league.division === 2 ? 2 : 1;
 
   const renderClubCard = (club: (typeof EGYPTIAN_CLUBS)[number]) => {
     const unlocked = saveData.unlockedClubs.includes(club.id);
     const selected = saveData.selectedClubId === club.id;
     const isStarter = STARTER_CLUB_IDS.includes(club.id);
     const isElite = club.tier === 'elite';
+    const disabledBtn = !unlocked || contractLocked || selected;
 
     return (
       <div
@@ -185,11 +212,13 @@ export const LockerModal: React.FC<LockerModalProps> = ({
 
         <button
           type="button"
-          disabled={!unlocked}
-          onClick={() => unlocked && onEquipClub(club.id)}
+          disabled={disabledBtn}
+          onClick={() => !disabledBtn && onEquipClub(club.id)}
           className={`mt-2 flex min-h-[34px] w-full items-center justify-center gap-1 rounded-lg text-[10px] font-bold transition ${
             selected
               ? 'bg-[#d4af37] text-[#07080b]'
+              : contractLocked
+              ? 'cursor-not-allowed bg-white/5 text-amber-300/75'
               : unlocked
               ? 'bg-emerald-700/80 text-white hover:bg-emerald-600'
               : 'cursor-not-allowed bg-white/5 text-slate-400'
@@ -199,6 +228,11 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             <>
               <Check className="h-3.5 w-3.5" />
               <span>{t.equipped}</span>
+            </>
+          ) : contractLocked ? (
+            <>
+              <Lock className="h-3 w-3 shrink-0" />
+              <span className="truncate">{t.contractLockedBadge}</span>
             </>
           ) : unlocked ? (
             <span>{t.equip}</span>
@@ -307,22 +341,6 @@ export const LockerModal: React.FC<LockerModalProps> = ({
               type="button"
               onClick={() => {
                 soundEngine.playClick();
-                setTab('balls');
-              }}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                tab === 'balls'
-                  ? 'bg-[#d4af37] text-[#07080b]'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Shield className="h-3.5 w-3.5" />
-              <span>{t.balls}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playClick();
                 setTab('achievements');
               }}
               className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
@@ -415,11 +433,58 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                   </div>
                 </div>
 
-                {profile.fitness < 60 && (
+                {(profile.fitness < 60 || injuryStatus !== 'healthy') && (
                   <div className="rounded-xl border border-red-500/40 bg-red-950/35 px-3 py-2 text-xs font-bold text-red-200">
                     {t.fatigueWarning}
                   </div>
                 )}
+
+                {/* Medical Clinic / Injury Status Card */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <Stethoscope
+                      className={`h-4 w-4 ${
+                        injuryStatus === 'injured'
+                          ? 'text-red-400'
+                          : injuryStatus === 'minor_strain'
+                          ? 'text-amber-300'
+                          : 'text-emerald-400'
+                      }`}
+                    />
+                    <div>
+                      <div className="text-xs font-black text-white">
+                        {injuryStatus === 'injured'
+                          ? t.injuryInjuredLabel
+                          : injuryStatus === 'minor_strain'
+                          ? t.injuryStrainLabel
+                          : t.injuryHealthyLabel}
+                      </div>
+                      {injuryStatus !== 'healthy' &&
+                        profile.injuryMatchesRemaining > 0 && (
+                          <div className="text-[10px] font-bold text-slate-300">
+                            {lang === 'ar'
+                              ? `الشفاء التلقائي بعد ${profile.injuryMatchesRemaining} مباراة`
+                              : `Auto-recovers in ${profile.injuryMatchesRemaining} matches`}
+                          </div>
+                        )}
+                    </div>
+                  </div>
+                  {injuryStatus !== 'healthy' && (
+                    <button
+                      type="button"
+                      disabled={saveData.coins < injuryCost}
+                      onClick={onTreatInjury}
+                      className={`flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs font-black transition ${
+                        saveData.coins >= injuryCost
+                          ? 'bg-emerald-500 text-[#07080b] hover:bg-emerald-400'
+                          : 'cursor-not-allowed bg-white/5 text-slate-500'
+                      }`}
+                    >
+                      <span>{t.treatInjuryBtn}</span>
+                      <span className="tabular-nums">· {injuryCost}</span>
+                    </button>
+                  )}
+                </div>
 
                 {/* Registered Jersey Name Editor (Shown on back of 3D jersey + Transfer News) */}
                 <form
@@ -609,6 +674,50 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {/* Compact Match Ball Selector inside Training & Locker */}
+                <div className="mt-3 border-t border-white/10 pt-2.5">
+                  <div className="mb-1.5 text-[11px] font-extrabold text-[#f3d26b]">
+                    {t.matchBallsCustomize}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {BALLS.map((ball) => {
+                      const unlocked = saveData.unlockedBalls.includes(ball.id);
+                      const selected = saveData.selectedBallId === ball.id;
+                      const canAfford = saveData.coins >= ball.price;
+                      return (
+                        <button
+                          key={ball.id}
+                          type="button"
+                          disabled={!unlocked && !canAfford}
+                          onClick={() => onBuyOrEquipBall(ball.id)}
+                          className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-bold transition ${
+                            selected
+                              ? 'border-[#d4af37] bg-[#d4af37]/20 text-white'
+                              : unlocked
+                              ? 'border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/10'
+                              : canAfford
+                              ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200 hover:bg-emerald-900/50'
+                              : 'cursor-not-allowed border-white/5 bg-white/[0.02] text-slate-500'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <span
+                              className="h-3 w-3 shrink-0 rounded-full border border-white/50"
+                              style={{ backgroundColor: ball.baseColor }}
+                            />
+                            <span className="truncate">
+                              {lang === 'ar' ? ball.nameAr : ball.nameEn}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-[10px] font-black tabular-nums">
+                            {selected ? '✓' : unlocked ? t.equip : ball.price}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -623,6 +732,22 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                     <span className="text-xs font-extrabold text-white sm:text-sm">
                       {t.freeAgentPrompt}
                     </span>
+                  </div>
+                </div>
+              )}
+
+              {contractLocked && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-400/50 bg-amber-950/35 px-4 py-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <Lock className="h-4 w-4 shrink-0 text-amber-300" />
+                    <div>
+                      <div className="text-xs font-black text-amber-200">
+                        {t.contractLockedBadge}
+                      </div>
+                      <div className="text-[11px] font-semibold text-slate-200">
+                        {t.contractLockedMsg}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
@@ -730,20 +855,70 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             </div>
           )}
 
-          {/* LEAGUE STANDINGS & END OF SEASON AWARDS TAB */}
+          {/* LEAGUE STANDINGS, CUP & END OF SEASON AWARDS TAB */}
           {tab === 'standings' && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
-                <div className="text-xs font-bold text-slate-200">
-                  {t.seasonLabel} {saveData.league.seasonNumber} ·{' '}
-                  <span className="text-[#f3d26b] tabular-nums">
-                    {t.roundOfLabel} {saveData.league.matchesPlayed} /{' '}
-                    {saveData.league.seasonLength}
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-200">
+                  <span className="rounded bg-[#d4af37]/20 px-2 py-0.5 text-[11px] font-black text-[#f3d26b]">
+                    {division === 2 ? t.divisionTwoLabel : t.divisionOneLabel}
+                  </span>
+                  <span>
+                    {t.seasonLabel} {saveData.league.seasonNumber} ·{' '}
+                    <span className="text-[#f3d26b] tabular-nums">
+                      {t.roundOfLabel} {saveData.league.matchesPlayed} /{' '}
+                      {saveData.league.seasonLength}
+                    </span>
                   </span>
                 </div>
                 <div className="text-[11px] font-medium text-slate-400">
                   {t.seasonRewardsInfo}
                 </div>
+              </div>
+
+              {/* Egypt Cup Knockout Card */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d4af37]/45 bg-gradient-to-r from-[#d4af37]/15 via-black/35 to-transparent px-3.5 py-2.5">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#d4af37] text-[#07080b]">
+                    <Trophy className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-black text-[#f3d26b]">
+                      <span>{t.egyptCupBadge}</span>
+                      <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-white">
+                        {cupRound === 'qf'
+                          ? t.cupQfLabel
+                          : cupRound === 'sf'
+                          ? t.cupSfLabel
+                          : cupRound === 'final'
+                          ? t.cupFinalLabel
+                          : cupRound === 'won'
+                          ? t.cupChampionLabel
+                          : t.cupEliminatedLabel}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-semibold text-slate-300">
+                      {cupActive && cupOpponent
+                        ? `${t.nextMatchVs}: ${
+                            lang === 'ar' ? cupOpponent.nameAr : cupOpponent.nameEn
+                          } (${cupOpponent.rating})`
+                        : t.cupMatchDesc}
+                    </div>
+                  </div>
+                </div>
+                {cupActive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      onPlayCupMatch();
+                    }}
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#d4af37] px-3.5 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] active:scale-95 transition"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>{t.startPlayingNow}</span>
+                  </button>
+                )}
               </div>
 
               {seasonDone && saveData.league.pendingSeasonReward && (() => {
@@ -782,6 +957,16 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                         <div className="text-xs font-bold text-slate-200 tabular-nums">
                           {t.yourFinalRank}: #{reward.rank} ·{' '}
                           {t.seasonRewardEarned}: +{reward.coins} {t.coins}
+                          {reward.promoted && (
+                            <span className="ms-2 rounded bg-emerald-500/25 px-2 py-0.5 text-[10px] font-black text-emerald-300">
+                              ↑ {t.promotionZoneLabel}
+                            </span>
+                          )}
+                          {reward.relegated && (
+                            <span className="ms-2 rounded bg-red-500/25 px-2 py-0.5 text-[10px] font-black text-red-300">
+                              ↓ {t.relegationZoneLabel}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -903,10 +1088,16 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                           <td className="px-2.5 py-1.5 text-center font-display font-black tabular-nums">
                             <span
                               className={
-                                rank === 1
+                                division === 2
+                                  ? rank <= 2
+                                    ? 'text-emerald-400'
+                                    : 'text-slate-400'
+                                  : rank === 1
                                   ? 'text-[#f3d26b]'
                                   : rank <= 3
                                   ? 'text-emerald-400'
+                                  : rank >= 16
+                                  ? 'text-red-400'
                                   : 'text-slate-400'
                               }
                             >
@@ -953,95 +1144,255 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                   </tbody>
                 </table>
               </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-400">
+                <span className="flex items-center gap-1 text-[#f3d26b]">
+                  <span className="h-2 w-2 rounded-full bg-[#f3d26b]" />
+                  {t.championZoneLabel}
+                </span>
+                {division === 2 ? (
+                  <span className="flex items-center gap-1 text-emerald-400">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    {t.promotionZoneLabel} (#1 - #2)
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1 text-red-400">
+                    <span className="h-2 w-2 rounded-full bg-red-400" />
+                    {t.relegationZoneLabel} (#16 - #18)
+                  </span>
+                )}
+              </div>
             </div>
           )}
 
-          {/* BALLS TAB */}
-          {tab === 'balls' && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {BALLS.map((ball) => {
-                const unlocked = saveData.unlockedBalls.includes(ball.id);
-                const selected = saveData.selectedBallId === ball.id;
-                const canAfford = saveData.coins >= ball.price;
-
-                return (
-                  <div
-                    key={ball.id}
-                    className={`flex flex-col justify-between rounded-xl border p-3.5 transition ${
-                      selected
-                        ? 'border-[#d4af37] bg-[#d4af37]/10'
-                        : 'border-white/10 bg-white/[0.03]'
-                    }`}
-                  >
-                    <div className="flex flex-col items-center">
-                      <div className="my-2 flex h-14 w-14 items-center justify-center rounded-full bg-[#07090e]">
-                        <svg viewBox="0 0 64 64" className="h-11 w-11">
-                          <circle
-                            cx="32"
-                            cy="32"
-                            r="24"
-                            fill={ball.baseColor}
-                            stroke={ball.accentColor}
-                            strokeWidth="2.5"
-                          />
-                          <polygon
-                            points="32,20 42,27 38,39 26,39 22,27"
-                            fill={ball.panelColor}
-                          />
-                        </svg>
-                      </div>
-                      <p className="text-center text-xs font-bold text-white">
-                        {lang === 'ar' ? ball.nameAr : ball.nameEn}
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={!unlocked && !canAfford}
-                      onClick={() => onBuyOrEquipBall(ball.id)}
-                      className={`mt-3 flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition ${
-                        selected
-                          ? 'bg-[#d4af37] text-[#07080b]'
-                          : unlocked
-                          ? 'bg-white/10 text-white hover:bg-white/20'
-                          : canAfford
-                          ? 'bg-[#0e6b38] text-white hover:bg-[#138547]'
-                          : 'cursor-not-allowed bg-white/5 text-slate-500'
-                      }`}
-                    >
-                      {selected ? (
-                        <>
-                          <Check className="h-3.5 w-3.5" />
-                          <span>{t.equipped}</span>
-                        </>
-                      ) : unlocked ? (
-                        <span>{t.equip}</span>
-                      ) : (
-                        <>
-                          <Lock className="h-3.5 w-3.5" />
-                          <span className="tabular-nums">
-                            {ball.price} {t.coins}
-                          </span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* MISSIONS & ACHIEVEMENTS TAB (Manual Reward Claiming) */}
+          {/* ACHIEVEMENTS ROOM, TROPHY VAULT & WEEKLY/SEASONAL MISSIONS */}
           {tab === 'achievements' && (
-            <div className="space-y-3">
-              {/* Top Summary Bar + Claim All */}
+            <div className="space-y-4">
+              {/* Trophy Vault Showcase */}
+              <div className="rounded-xl border border-[#d4af37]/40 bg-gradient-to-br from-[#d4af37]/15 via-[#0a0f1d] to-transparent p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-black text-[#f3d26b] sm:text-sm">
+                    <Medal className="h-4 w-4" />
+                    <span>{t.trophyVaultTitle}</span>
+                  </div>
+                  <span className="rounded-md bg-black/40 px-2 py-0.5 text-[11px] font-black text-white tabular-nums">
+                    🏆 {saveData.trophies?.length ?? 0}
+                  </span>
+                </div>
+
+                {!saveData.trophies || saveData.trophies.length === 0 ? (
+                  <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5 text-xs font-semibold text-slate-300">
+                    {t.trophyVaultEmpty}
+                  </div>
+                ) : (
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {saveData.trophies.map((tr) => {
+                      const trClub = clubLookup.get(tr.clubId);
+                      return (
+                        <div
+                          key={tr.id}
+                          className="flex min-w-[180px] shrink-0 items-center gap-2.5 rounded-xl border border-[#d4af37]/50 bg-black/50 p-2.5"
+                        >
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#d4af37] text-[#07080b]">
+                            <Trophy className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-black text-white">
+                              {lang === 'ar' ? tr.titleAr : tr.titleEn}
+                            </div>
+                            <div className="truncate text-[10px] font-bold text-[#f3d26b]">
+                              {trClub
+                                ? lang === 'ar'
+                                  ? trClub.shortAr
+                                  : trClub.shortEn
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Weekly Missions */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-black text-cyan-300">
+                  <Calendar className="h-3.5 w-3.5" />
+                  <span>{t.weeklyMissionsTitle}</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {WEEKLY_MISSIONS.map((mission) => {
+                    const prog = getMissionProgress(saveData, mission);
+                    const completed = prog.current >= prog.target;
+                    const claimed = claimedWeeklySet.has(mission.id);
+                    const ready = completed && !claimed;
+                    const pct = Math.min(
+                      100,
+                      Math.round((Math.min(prog.current, prog.target) / prog.target) * 100)
+                    );
+                    return (
+                      <div
+                        key={mission.id}
+                        className={`flex flex-col justify-between gap-2 rounded-xl border p-3 ${
+                          ready
+                            ? 'border-[#d4af37] bg-[#d4af37]/15'
+                            : claimed
+                            ? 'border-emerald-500/35 bg-emerald-950/20'
+                            : 'border-white/10 bg-white/[0.03]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-black text-white">
+                              {lang === 'ar' ? mission.titleAr : mission.titleEn}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {lang === 'ar' ? mission.descAr : mission.descEn}
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded bg-white/10 px-2 py-0.5 text-[11px] font-black text-[#f3d26b] tabular-nums">
+                            +{mission.reward}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex-1">
+                            <div className="mb-1 flex justify-between text-[10px] font-bold text-slate-400 tabular-nums">
+                              <span>
+                                {Math.min(prog.current, prog.target)} / {prog.target}
+                              </span>
+                              <span>{pct}%</span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                              <div
+                                className={`h-full ${
+                                  ready
+                                    ? 'bg-[#d4af37]'
+                                    : claimed
+                                    ? 'bg-emerald-400'
+                                    : 'bg-cyan-400'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                          {ready ? (
+                            <button
+                              type="button"
+                              onClick={() => onClaimWeeklyMission(mission)}
+                              className="shrink-0 rounded-lg bg-[#d4af37] px-2.5 py-1 text-[11px] font-black text-[#07080b] hover:bg-[#f0cd5e]"
+                            >
+                              {t.claimRewardBtn}
+                            </button>
+                          ) : claimed ? (
+                            <span className="shrink-0 text-[11px] font-bold text-emerald-300">
+                              {t.claimedDone}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[10px] font-bold text-slate-500">
+                              {t.locked}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Seasonal Missions */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-black text-amber-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t.seasonalMissionsTitle}</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {SEASONAL_MISSIONS.map((mission) => {
+                    const prog = getMissionProgress(saveData, mission);
+                    const completed = prog.current >= prog.target;
+                    const claimed = claimedSeasonalSet.has(mission.id);
+                    const ready = completed && !claimed;
+                    const pct = Math.min(
+                      100,
+                      Math.round((Math.min(prog.current, prog.target) / prog.target) * 100)
+                    );
+                    return (
+                      <div
+                        key={mission.id}
+                        className={`flex flex-col justify-between gap-2 rounded-xl border p-3 ${
+                          ready
+                            ? 'border-[#d4af37] bg-[#d4af37]/15'
+                            : claimed
+                            ? 'border-emerald-500/35 bg-emerald-950/20'
+                            : 'border-white/10 bg-white/[0.03]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-black text-white">
+                              {lang === 'ar' ? mission.titleAr : mission.titleEn}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {lang === 'ar' ? mission.descAr : mission.descEn}
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded bg-white/10 px-2 py-0.5 text-[11px] font-black text-[#f3d26b] tabular-nums">
+                            +{mission.reward}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex-1">
+                            <div className="mb-1 flex justify-between text-[10px] font-bold text-slate-400 tabular-nums">
+                              <span>
+                                {Math.min(prog.current, prog.target)} / {prog.target}
+                              </span>
+                              <span>{pct}%</span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                              <div
+                                className={`h-full ${
+                                  ready
+                                    ? 'bg-[#d4af37]'
+                                    : claimed
+                                    ? 'bg-emerald-400'
+                                    : 'bg-amber-400'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                          {ready ? (
+                            <button
+                              type="button"
+                              onClick={() => onClaimSeasonalMission(mission)}
+                              className="shrink-0 rounded-lg bg-[#d4af37] px-2.5 py-1 text-[11px] font-black text-[#07080b] hover:bg-[#f0cd5e]"
+                            >
+                              {t.claimRewardBtn}
+                            </button>
+                          ) : claimed ? (
+                            <span className="shrink-0 text-[11px] font-bold text-emerald-300">
+                              {t.claimedDone}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[10px] font-bold text-slate-500">
+                              {t.locked}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Career Achievements Summary Bar + Claim All */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#d4af37]/35 bg-gradient-to-r from-[#d4af37]/15 via-white/[0.03] to-transparent px-4 py-2.5">
                 <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-200">
                   <span className="flex items-center gap-1.5 text-[#f3d26b]">
                     <Trophy className="h-4 w-4" />
                     <span>
-                      {saveData.unlockedAchievements.length} / {ACHIEVEMENTS.length}{' '}
-                      {t.unlocked}
+                      {t.careerAchievementsTitle}: {saveData.unlockedAchievements.length} /{' '}
+                      {ACHIEVEMENTS.length} {t.unlocked}
                     </span>
                   </span>
                   {unclaimedAchCount > 0 && (
@@ -1063,7 +1414,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                 )}
               </div>
 
-              {/* Sorted Mission Cards: Claimable -> In Progress -> Claimed */}
+              {/* Sorted Career Achievement Cards: Claimable -> In Progress -> Claimed */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {[...ACHIEVEMENTS]
                   .sort((a, b) => {

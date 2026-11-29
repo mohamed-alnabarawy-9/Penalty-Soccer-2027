@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Ban,
+  CalendarCheck,
   Loader2,
   RotateCw,
   ShieldAlert,
   Trophy,
 } from 'lucide-react';
+import { FreeKickTrainingModal } from './components/FreeKickTrainingModal';
 import { GameView, MatchSummaryPayload } from './components/GameView';
 import { InteractiveTutorialModal } from './components/InteractiveTutorialModal';
 import { JerseyNameModal } from './components/JerseyNameModal';
@@ -21,6 +23,7 @@ import {
   BALLS,
   EGYPTIAN_CLUBS,
   getFitnessRecoveryCost,
+  getInjuryTreatmentCost,
   getShotUpgradeCost,
   getStaminaUpgradeCost,
   TEXT,
@@ -29,10 +32,14 @@ import {
 import { soundEngine } from './game/sound';
 import {
   BanRecord,
+  ChallengeLaunchConfig,
   GameMode,
+  InjuryStatus,
+  MissionDef,
   SaveData,
   ScreenView,
   ShotOutcome,
+  TrophyRecord,
   TurnRole,
 } from './types/game';
 import {
@@ -40,12 +47,18 @@ import {
   readAsyncIndexedDbBan,
 } from './utils/anticheat';
 import {
+  advanceCupMatch,
   advanceLeagueMatchday,
   claimAchievementReward,
   claimAllAchievementRewards,
+  claimSeasonalMission,
+  claimWeeklyMission,
   createInitialLeagueState,
   evaluateAchievements,
+  isContractLocked,
+  isDailyAttemptUsedToday,
   loadSaveData,
+  recordDailyAttempt,
   verifyLiveStorageTamper,
   writeSaveData,
 } from './utils/storage';
@@ -54,7 +67,10 @@ export default function App() {
   const [saveData, setSaveData] = useState<SaveData>(() => loadSaveData());
   const [screen, setScreen] = useState<ScreenView>('splash');
   const [activeMode, setActiveMode] = useState<GameMode>('shootout');
+  const [activeChallengeConfig, setActiveChallengeConfig] =
+    useState<ChallengeLaunchConfig | null>(null);
   const [showLocker, setShowLocker] = useState(false);
+  const [showFreeKickModal, setShowFreeKickModal] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [lockerTab, setLockerTab] = useState<LockerTab>('clubs');
   const [welcomeClubId, setWelcomeClubId] = useState<string | null>(null);
@@ -62,6 +78,7 @@ export default function App() {
   const [dismissedPodiumSeason, setDismissedPodiumSeason] = useState<number | null>(null);
   const [isPortrait, setIsPortrait] = useState(false);
   const [toastAchId, setToastAchId] = useState<string | null>(null);
+  const [dailyBlockedToast, setDailyBlockedToast] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
   const [showNamePrompt, setShowNamePrompt] = useState(false);
   const [pendingMatchMode, setPendingMatchMode] = useState<GameMode | null>(null);
@@ -324,6 +341,7 @@ export default function App() {
 
   const handleEquipClub = useCallback(
     (clubId: string) => {
+      if (isContractLocked(saveData)) return;
       if (!saveData.unlockedClubs.includes(clubId)) return;
       soundEngine.playClick();
       updateSave((prev) => ({
@@ -332,7 +350,7 @@ export default function App() {
       }));
       setWelcomeClubId(clubId);
     },
-    [saveData.unlockedClubs, updateSave]
+    [saveData, updateSave]
   );
 
   const handleAcceptTransferOffer = useCallback(
@@ -414,6 +432,29 @@ export default function App() {
     });
   }, [updateSave]);
 
+  const handleTreatInjury = useCallback(() => {
+    updateSave((prev) => {
+      const cost = getInjuryTreatmentCost(prev.playerProfile);
+      if (
+        prev.playerProfile.injuryStatus === 'healthy' ||
+        prev.coins < cost
+      ) {
+        return prev;
+      }
+      soundEngine.playCoin();
+      return {
+        ...prev,
+        coins: prev.coins - cost,
+        playerProfile: {
+          ...prev.playerProfile,
+          injuryStatus: 'healthy',
+          injuryMatchesRemaining: 0,
+          fitness: Math.max(prev.playerProfile.fitness, 85),
+        },
+      };
+    });
+  }, [updateSave]);
+
   const handleBuyOrEquipBall = useCallback(
     (ballId: string) => {
       const ball = BALLS.find((b) => b.id === ballId);
@@ -454,10 +495,20 @@ export default function App() {
     soundEngine.playClick();
     setPodiumVisible(false);
     setDismissedPodiumSeason(null);
-    updateSave((prev) => ({
-      ...prev,
-      league: createInitialLeagueState(prev.league.seasonNumber + 1),
-    }));
+    updateSave((prev) => {
+      const nextDiv =
+        prev.league.pendingSeasonReward?.divisionAfter ??
+        prev.league.division ??
+        1;
+      return {
+        ...prev,
+        league: createInitialLeagueState(
+          prev.league.seasonNumber + 1,
+          nextDiv,
+          prev.selectedClubId
+        ),
+      };
+    });
   }, [updateSave]);
 
   const handleClaimAchievement = useCallback(
@@ -472,6 +523,22 @@ export default function App() {
     soundEngine.playCoin();
     updateSave((prev) => claimAllAchievementRewards(prev));
   }, [updateSave]);
+
+  const handleClaimWeeklyMission = useCallback(
+    (mission: MissionDef) => {
+      soundEngine.playCoin();
+      updateSave((prev) => claimWeeklyMission(prev, mission));
+    },
+    [updateSave]
+  );
+
+  const handleClaimSeasonalMission = useCallback(
+    (mission: MissionDef) => {
+      soundEngine.playCoin();
+      updateSave((prev) => claimSeasonalMission(prev, mission));
+    },
+    [updateSave]
+  );
 
   const handleCompleteTutorial = useCallback(() => {
     setShowTutorial(false);
@@ -497,17 +564,20 @@ export default function App() {
   );
 
   const beginMatchTransfer = useCallback(
-    (mode: GameMode) => {
+    (mode: GameMode, config?: ChallengeLaunchConfig | null) => {
       if (saveData.banRecord) return;
       soundEngine.unlock();
       soundEngine.playClick();
       if (matchTransferTimerRef.current !== null) {
         window.clearTimeout(matchTransferTimerRef.current);
       }
+      setShowLocker(false);
+      setShowFreeKickModal(false);
       setPendingMatchMode(mode);
       matchTransferTimerRef.current = window.setTimeout(() => {
         matchTransferTimerRef.current = null;
         setPendingMatchMode(null);
+        setActiveChallengeConfig(config ?? null);
         setActiveMode(mode);
         setScreen('playing');
       }, 2400);
@@ -516,21 +586,27 @@ export default function App() {
   );
 
   const handleStartGame = useCallback(
-    (mode: GameMode) => {
+    (mode: GameMode, config?: ChallengeLaunchConfig | null) => {
       if (saveData.banRecord) return;
       if (!saveData.selectedClubId) {
         soundEngine.playClick();
         navigateWithSmartFeedback(t.sectionTeam, () => {
+          setShowFreeKickModal(false);
           setLockerTab('clubs');
           setShowLocker(true);
         });
         return;
       }
-      beginMatchTransfer(mode);
+      if (mode === 'daily' && isDailyAttemptUsedToday(saveData)) {
+        soundEngine.playClick();
+        setDailyBlockedToast(true);
+        window.setTimeout(() => setDailyBlockedToast(false), 3200);
+        return;
+      }
+      beginMatchTransfer(mode, config);
     },
     [
-      saveData.selectedClubId,
-      saveData.banRecord,
+      saveData,
       navigateWithSmartFeedback,
       t.sectionTeam,
       beginMatchTransfer,
@@ -549,6 +625,31 @@ export default function App() {
       saveQuality: number,
       matchSummary?: MatchSummaryPayload
     ): number => {
+      // Exact rule for Daily Attempt: 1 kick -> Goal = +10 Coins, Miss = 0 Coins
+      if (activeMode === 'daily' || matchSummary?.mode === 'daily') {
+        const scored = outcome === 'goal';
+        const dailyCoins = scored ? 10 : 0;
+        setSaveData((prev) => {
+          const withDaily = recordDailyAttempt(prev, scored);
+          const next: SaveData = {
+            ...withDaily,
+            totalGoals: withDaily.totalGoals + (scored ? 1 : 0),
+            weeklyStats: {
+              ...withDaily.weeklyStats,
+              goals: (withDaily.weeklyStats?.goals ?? 0) + (scored ? 1 : 0),
+            },
+          };
+          const { updated, newlyUnlocked } = evaluateAchievements(next);
+          writeSaveData(updated);
+          if (newlyUnlocked.length > 0) {
+            setToastAchId(newlyUnlocked[0]);
+            window.setTimeout(() => setToastAchId(null), 3800);
+          }
+          return updated;
+        });
+        return dailyCoins;
+      }
+
       const oppStrength = Math.max(
         0.08,
         Math.min(1, (opponentRating - 60) / 35)
@@ -565,7 +666,17 @@ export default function App() {
       }
 
       if (matchEnded) {
-        earned += winner === 'player' ? WIN_MATCH_BONUS_COINS : 10;
+        const isChallengeMode =
+          matchSummary?.mode === 'freekick' ||
+          matchSummary?.mode === 'crossbar' ||
+          matchSummary?.mode === 'timed_targets' ||
+          matchSummary?.mode === 'keeper_duel';
+        earned +=
+          winner === 'player'
+            ? isChallengeMode
+              ? 40
+              : WIN_MATCH_BONUS_COINS
+            : 10;
       }
 
       setSaveData((prev) => {
@@ -599,35 +710,110 @@ export default function App() {
           Math.min(100, prev.playerProfile.fitness - fatigueDrain)
         );
 
+        // Injury countdown & fatigue-based injury check on match completion
+        let nextInjury: InjuryStatus = prev.playerProfile.injuryStatus ?? 'healthy';
+        let nextInjuryRem = prev.playerProfile.injuryMatchesRemaining ?? 0;
+
+        if (matchEnded) {
+          if (nextInjury !== 'healthy') {
+            nextInjuryRem = Math.max(0, nextInjuryRem - 1);
+            if (nextInjuryRem === 0) {
+              nextInjury = 'healthy';
+            }
+          } else if (nextFitness < 35 && Math.random() < 0.35) {
+            nextInjury = 'injured';
+            nextInjuryRem = 2;
+          } else if (nextFitness < 55 && Math.random() < 0.22) {
+            nextInjury = 'minor_strain';
+            nextInjuryRem = 1;
+          }
+        }
+
         const nextProfile = {
           ...prev.playerProfile,
           overall: nextOverall,
           fitness: nextFitness,
+          injuryStatus: nextInjury,
+          injuryMatchesRemaining: nextInjuryRem,
         };
 
         let nextLeague = prev.league;
         let seasonBonusCoins = 0;
+        let newTrophies: TrophyRecord[] = [];
+        let nextFreeKickLevel = prev.freeKickLevel;
+        const nextChallengeStats = { ...prev.challengeStats };
 
-        if (
-          matchEnded &&
-          matchSummary?.mode === 'shootout' &&
-          prev.selectedClubId
-        ) {
-          const result = advanceLeagueMatchday(
-            prev.league,
-            prev.selectedClubId,
-            matchSummary.opponentId,
-            matchSummary.playerScore,
-            matchSummary.aiScore,
-            winner === 'player',
-            nextProfile,
-            matchSummary.matchGoalsByPlayer,
-            matchSummary.matchSavesByPlayer,
-            matchSummary.matchBestSaveScore
-          );
-          nextLeague = result.nextLeague;
-          seasonBonusCoins = result.seasonBonusCoins;
+        if (matchEnded && matchSummary) {
+          if (matchSummary.mode === 'shootout' && prev.selectedClubId) {
+            const result = advanceLeagueMatchday(
+              prev.league,
+              prev.selectedClubId,
+              matchSummary.opponentId,
+              matchSummary.playerScore,
+              matchSummary.aiScore,
+              winner === 'player',
+              nextProfile,
+              matchSummary.matchGoalsByPlayer,
+              matchSummary.matchSavesByPlayer,
+              matchSummary.matchBestSaveScore
+            );
+            nextLeague = result.nextLeague;
+            seasonBonusCoins = result.seasonBonusCoins;
+            newTrophies = [...result.earnedTrophies];
+          } else if (matchSummary.mode === 'cup' && prev.selectedClubId) {
+            const cupRes = advanceCupMatch(
+              prev.league,
+              winner === 'player',
+              prev.selectedClubId
+            );
+            nextLeague = cupRes.nextLeague;
+            if (cupRes.wonCupTitle) {
+              seasonBonusCoins += 200;
+              nextChallengeStats.cupTitles =
+                (nextChallengeStats.cupTitles ?? 0) + 1;
+              newTrophies.push({
+                id: `cup-s${prev.league.seasonNumber}`,
+                titleAr: `كأس مصر (الموسم ${prev.league.seasonNumber})`,
+                titleEn: `Egypt Cup Trophy (Season ${prev.league.seasonNumber})`,
+                season: prev.league.seasonNumber,
+                clubId: prev.selectedClubId,
+                type: 'cup',
+                earnedAt: Date.now(),
+              });
+            }
+          } else if (matchSummary.mode === 'freekick' && winner === 'player') {
+            const playedLevel = matchSummary.freeKickLevel ?? 1;
+            nextFreeKickLevel = Math.min(6, Math.max(prev.freeKickLevel, playedLevel + 1));
+            nextChallengeStats.freeKickWins =
+              (nextChallengeStats.freeKickWins ?? 0) + 1;
+          } else if (matchSummary.mode === 'crossbar') {
+            nextChallengeStats.crossbarHits =
+              (nextChallengeStats.crossbarHits ?? 0) +
+              (matchSummary.crossbarHitsCount ?? 0);
+          } else if (matchSummary.mode === 'timed_targets') {
+            nextChallengeStats.targetHits =
+              (nextChallengeStats.targetHits ?? 0) +
+              (matchSummary.targetHitsCount ?? 0);
+          } else if (matchSummary.mode === 'keeper_duel' && winner === 'player') {
+            nextChallengeStats.keeperDuelWins =
+              (nextChallengeStats.keeperDuelWins ?? 0) + 1;
+          }
         }
+
+        const isChallengeWin =
+          matchEnded &&
+          winner === 'player' &&
+          (matchSummary?.mode === 'freekick' ||
+            matchSummary?.mode === 'crossbar' ||
+            matchSummary?.mode === 'timed_targets' ||
+            matchSummary?.mode === 'keeper_duel' ||
+            matchSummary?.mode === 'clutch_match');
+
+        const existingTrophyIds = new Set((prev.trophies || []).map((tr) => tr.id));
+        const mergedTrophies = [
+          ...(prev.trophies || []),
+          ...newTrophies.filter((tr) => !existingTrophyIds.has(tr.id)),
+        ];
 
         const next: SaveData = {
           ...prev,
@@ -640,6 +826,22 @@ export default function App() {
           matchesWon:
             prev.matchesWon + (matchEnded && winner === 'player' ? 1 : 0),
           bestStreak: Math.max(prev.bestStreak, streak),
+          weeklyStats: {
+            goals:
+              (prev.weeklyStats?.goals ?? 0) +
+              (role === 'shoot' && outcome === 'goal' ? 1 : 0),
+            saves:
+              (prev.weeklyStats?.saves ?? 0) +
+              (role === 'save' && outcome === 'saved' ? 1 : 0),
+            wins:
+              (prev.weeklyStats?.wins ?? 0) +
+              (matchEnded && winner === 'player' ? 1 : 0),
+            challengesWon:
+              (prev.weeklyStats?.challengesWon ?? 0) + (isChallengeWin ? 1 : 0),
+          },
+          freeKickLevel: nextFreeKickLevel,
+          challengeStats: nextChallengeStats,
+          trophies: mergedTrophies,
           playerProfile: nextProfile,
           lastRatingDelta: ratingDelta,
           league: nextLeague,
@@ -660,7 +862,7 @@ export default function App() {
 
       return earned;
     },
-    []
+    [activeMode]
   );
 
   const toastAch = toastAchId
@@ -730,7 +932,7 @@ export default function App() {
       {!activeBan && screen === 'menu' && (
         <MainMenu
           saveData={saveData}
-          onStartGame={handleStartGame}
+          onStartGame={(m) => handleStartGame(m)}
           onOpenLocker={() =>
             navigateWithSmartFeedback(t.sectionTeam, () => {
               setLockerTab('clubs');
@@ -738,7 +940,7 @@ export default function App() {
             })
           }
           onOpenTraining={() =>
-            navigateWithSmartFeedback(t.sectionTraining, () => {
+            navigateWithSmartFeedback(t.sectionTeam, () => {
               setLockerTab('training');
               setShowLocker(true);
             })
@@ -749,12 +951,12 @@ export default function App() {
               setShowLocker(true);
             })
           }
-          onOpenBalls={() =>
-            navigateWithSmartFeedback(t.sectionBalls, () => {
-              setLockerTab('balls');
-              setShowLocker(true);
+          onOpenFreeKicksTraining={() =>
+            navigateWithSmartFeedback(t.sectionFreeKicksTraining, () => {
+              setShowFreeKickModal(true);
             })
           }
+          onStartDailyAttempt={() => handleStartGame('daily')}
           onOpenAchievements={() =>
             navigateWithSmartFeedback(t.sectionMissions, () => {
               setLockerTab('achievements');
@@ -776,6 +978,7 @@ export default function App() {
       {!activeBan && screen === 'playing' && (
         <GameView
           mode={activeMode}
+          challengeConfig={activeChallengeConfig}
           saveData={saveData}
           onExitToMenu={() =>
             navigateWithSmartFeedback(t.sectionMenu, () => {
@@ -798,6 +1001,19 @@ export default function App() {
         />
       )}
 
+      {!activeBan && showFreeKickModal && (
+        <FreeKickTrainingModal
+          lang={lang}
+          saveData={saveData}
+          onClose={() => setShowFreeKickModal(false)}
+          onLaunchChallenge={(challengeMode, cfg) => {
+            setShowFreeKickModal(false);
+            handleStartGame(challengeMode, cfg);
+          }}
+          onBuyOrEquipBall={handleBuyOrEquipBall}
+        />
+      )}
+
       {!activeBan && showLocker && (
         <LockerModal
           lang={lang}
@@ -809,10 +1025,14 @@ export default function App() {
           onUpgradeShot={handleUpgradeShot}
           onUpgradeStamina={handleUpgradeStamina}
           onRecoverFitness={handleRecoverFitness}
+          onTreatInjury={handleTreatInjury}
           onBuyOrEquipBall={handleBuyOrEquipBall}
           onStartNewSeason={handleStartNewSeason}
           onClaimAchievement={handleClaimAchievement}
           onClaimAllAchievements={handleClaimAllAchievements}
+          onClaimWeeklyMission={handleClaimWeeklyMission}
+          onClaimSeasonalMission={handleClaimSeasonalMission}
+          onPlayCupMatch={() => handleStartGame('cup')}
           onUpdatePlayerName={handleUpdatePlayerName}
           onOpenPodium={
             pendingReward ? () => setPodiumVisible(true) : undefined
@@ -874,7 +1094,21 @@ export default function App() {
             <div className="mb-1 text-[11px] font-black tracking-wide text-cyan-300">
               {lang === 'ar' ? activeClub.nameAr : activeClub.nameEn}
               {' · '}
-              {pendingMatchMode === 'shootout' ? t.playShootout : t.playStreak}
+              {pendingMatchMode === 'shootout'
+                ? t.playShootout
+                : pendingMatchMode === 'cup'
+                ? t.cupMatchTitle
+                : pendingMatchMode === 'daily'
+                ? t.playDaily
+                : pendingMatchMode === 'freekick'
+                ? t.freeKicksTab
+                : pendingMatchMode === 'crossbar'
+                ? t.crossbarChallengeTitle
+                : pendingMatchMode === 'timed_targets'
+                ? t.timedTargetsTitle
+                : pendingMatchMode === 'keeper_duel'
+                ? t.keeperDuelTitle
+                : t.clutchMatchTitle}
             </div>
 
             <h2 className="text-xl font-black text-white sm:text-2xl">
@@ -937,6 +1171,16 @@ export default function App() {
           }}
           onStartNewSeason={handleStartNewSeason}
         />
+      )}
+
+      {/* Daily Attempt Already Used Notification Toast */}
+      {dailyBlockedToast && (
+        <div className="fixed top-4 left-1/2 z-[125] flex -translate-x-1/2 items-center gap-2.5 rounded-xl border border-amber-400 bg-[#120d05]/95 px-4 py-2.5 shadow-2xl">
+          <CalendarCheck className="h-4 w-4 shrink-0 text-[#facc15]" />
+          <span className="text-xs font-extrabold text-amber-100">
+            {t.dailyReplayBlocked}
+          </span>
+        </div>
       )}
 
       {/* Mission Completed Notification (Manual Claim in Bottom-Left Missions Screen) */}

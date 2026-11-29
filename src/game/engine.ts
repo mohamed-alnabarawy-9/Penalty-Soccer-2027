@@ -2,10 +2,12 @@ import {
   computeTakerLineup,
   DEFAULT_PROFILE_CONSTANTS,
   EGYPTIAN_CLUBS,
+  FREE_KICK_LEVELS,
   getEffectiveOverall,
   WIN_MATCH_BONUS_COINS,
 } from '../data/customization';
 import {
+  ChallengeLaunchConfig,
   DiveDirection,
   EgyptianClub,
   GameMode,
@@ -14,6 +16,7 @@ import {
   PlayerReaction,
   ShotOutcome,
   TakerLineupEntry,
+  TargetSpot,
   TurnRole,
 } from '../types/game';
 import { soundEngine } from './sound';
@@ -77,6 +80,7 @@ export interface Particle {
 export class PenaltyEngine {
   // Match config & club/player strength
   public mode: GameMode = 'shootout';
+  public challengeConfig: ChallengeLaunchConfig | null = null;
   public playerClub: EgyptianClub = EGYPTIAN_CLUBS[EGYPTIAN_CLUBS.length - 1];
   public opponentClub: EgyptianClub = EGYPTIAN_CLUBS[0];
   public playerStrength = 0.2;
@@ -91,11 +95,10 @@ export class PenaltyEngine {
 
   public role: TurnRole = 'shoot';
   public round = 1;
+  public totalRounds = 5;
   public playerScore = 0;
   public aiScore = 0;
-  public playerHistory: ('goal' | 'miss' | 'pending')[] = Array(5).fill(
-    'pending'
-  );
+  public playerHistory: ('goal' | 'miss' | 'pending')[] = Array(5).fill('pending');
   public aiHistory: ('goal' | 'miss' | 'pending')[] = Array(5).fill('pending');
   public streakCount = 0;
   public coinsEarnedThisMatch = 0;
@@ -108,6 +111,18 @@ export class PenaltyEngine {
   public matchGoalsByPlayer = 0;
   public matchSavesByPlayer = 0;
   public matchBestSaveScore = 0;
+  public crossbarHitsCount = 0;
+  public targetHitsCount = 0;
+
+  // Free kick & challenge geometry
+  public spotPos: Vec3 = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
+  public strikerBaseYaw = 0;
+  public freeKickLevel = 1;
+  public freeKickHasWall = false;
+  public wallPositions: Vec3[] = [];
+  public wallJumpY = 0;
+  public activeTargets: TargetSpot[] = [];
+  public challengeTimeLeft = 0;
 
   // Taker & keeper HUD info
   public registeredPlayerName = 'النبراوي';
@@ -134,6 +149,7 @@ export class PenaltyEngine {
   public joyY = 0;
   public dpadX = 0;
   public dpadY = 0;
+  public curveHold = 0; // -1..+1 bend curve via joystick/D-pad hold left/right
   public power = 0.5;
   private powerRising = true;
   public isCharging = false;
@@ -149,17 +165,19 @@ export class PenaltyEngine {
   private shotOutcome: ShotOutcome | null = null;
   private hitWoodworkThisShot = false;
   private hitGoalNetThisShot = false;
+  private hitTargetThisShot = false;
+  private hitWallThisShot = false;
 
-  // Striker animation state (close 1-2 steps behind ball -> short left sidestep -> curved sprint -> right-foot strike)
+  // Striker animation state
   public strikerPos: Vec3 = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
-  public strikerProgress = 0; // 0..1 run-up, >1 follow-through
+  public strikerProgress = 0;
   public strikerRunStage: 'step_back' | 'sprint' | 'kick_windup' = 'step_back';
-  public strikerStageProgress = 0; // 0..1 within current stage
-  public strikerStrikeSwing = 0; // -1 (windup) -> +1 (impact/follow-through)
+  public strikerStageProgress = 0;
+  public strikerStrikeSwing = 0;
   public strikerKickCycle = 0;
   public strikerHasKicked = false;
-  public strikerBend = 0; // 0..1 crouch when placing ball
-  public strikerFacingDir = -1; // -1 facing goal (-z)
+  public strikerBend = 0;
+  public strikerFacingDir = -1;
   public playerReaction: PlayerReaction = 'none';
   private queuedShot = {
     tx: 0,
@@ -174,7 +192,7 @@ export class PenaltyEngine {
   public keeperDiveStartX = 0;
   public keeperDiveDir: DiveDirection | null = null;
   public preselectedDive: DiveDirection | null = null;
-  public keeperDiveProgress = 0; // 0..1
+  public keeperDiveProgress = 0;
   public keeperTarget: Vec3 = { x: 0, y: 0, z: 0.16 };
   public keeperDiveApexY = 0;
   private hasCustomDiveTarget = false;
@@ -184,7 +202,7 @@ export class PenaltyEngine {
   private aiKeeperReacted = false;
   private aiKeeperPlannedDive: DiveDirection = 'center';
 
-  // Projected label screen positions (updated every frame by Stadium3DRenderer)
+  // Projected label screen positions
   public strikerLabelPos: { x: number; y: number } | null = null;
   public keeperLabelPos: { x: number; y: number } | null = null;
 
@@ -193,8 +211,9 @@ export class PenaltyEngine {
   public netRows = 11;
   public netNodes: NetNode[] = [];
   private chargeHudCooldown = 0;
+  private timerHudCooldown = 0;
 
-  // Camera & FX (Pulled back wide view!)
+  // Camera & FX
   public cameraPos: Vec3 = { ...DEFAULT_CAM_POS };
   public cameraLook: Vec3 = { ...DEFAULT_CAM_LOOK };
   public shakeTime = 0;
@@ -318,14 +337,115 @@ export class PenaltyEngine {
     }
   }
 
+  private isTwoSidedShootout(): boolean {
+    return (
+      this.mode === 'shootout' ||
+      this.mode === 'cup' ||
+      this.mode === 'super_cup' ||
+      this.mode === 'league_cup' ||
+      this.mode === 'clutch_match'
+    );
+  }
+
+  private getSpotBasis(): {
+    dirX: number;
+    dirZ: number;
+    rightX: number;
+    rightZ: number;
+  } {
+    const toGoalX = -this.spotPos.x;
+    const toGoalZ = -this.spotPos.z;
+    const len = Math.hypot(toGoalX, toGoalZ) || 1;
+    const dirX = toGoalX / len;
+    const dirZ = toGoalZ / len;
+    return {
+      dirX,
+      dirZ,
+      rightX: -dirZ,
+      rightZ: dirX,
+    };
+  }
+
+  private computeStrikerSpotOffset(backDist: number, sideLeftOffset: number): Vec3 {
+    const { dirX, dirZ, rightX, rightZ } = this.getSpotBasis();
+    return {
+      x: this.spotPos.x - dirX * backDist - rightX * sideLeftOffset,
+      y: 0,
+      z: this.spotPos.z - dirZ * backDist - rightZ * sideLeftOffset,
+    };
+  }
+
+  private getDefaultCam(): { pos: Vec3; look: Vec3 } {
+    if (
+      Math.abs(this.spotPos.x) < 0.05 &&
+      Math.abs(this.spotPos.z - PENALTY_Z) < 0.05
+    ) {
+      return {
+        pos: { ...DEFAULT_CAM_POS },
+        look: { ...DEFAULT_CAM_LOOK },
+      };
+    }
+    const { dirX, dirZ } = this.getSpotBasis();
+    const backDist = 4.35;
+    return {
+      pos: {
+        x: this.spotPos.x - dirX * backDist,
+        y: 1.92,
+        z: this.spotPos.z - dirZ * backDist,
+      },
+      look: {
+        x: this.spotPos.x * 0.16,
+        y: 1.12,
+        z: 0,
+      },
+    };
+  }
+
+  private buildFreeKickWall() {
+    // Zero standing wall players in Free Kicks: solo striker enters from midfield with open field
+    this.wallPositions = [];
+    this.freeKickHasWall = false;
+  }
+
+  private spawnTargets() {
+    const pickLeft = (): TargetSpot => ({
+      id: 1,
+      x: -2.85 + Math.random() * 1.9,
+      y: 0.52 + Math.random() * 1.45,
+      radius: 0.48,
+    });
+    const pickRight = (): TargetSpot => ({
+      id: 2,
+      x: 0.95 + Math.random() * 1.9,
+      y: 0.52 + Math.random() * 1.45,
+      radius: 0.48,
+    });
+    this.activeTargets = [pickLeft(), pickRight()];
+  }
+
+  private respawnTarget(hitId: number) {
+    this.activeTargets = this.activeTargets.map((tgt) => {
+      if (tgt.id !== hitId) return tgt;
+      const onLeft = hitId === 1;
+      return {
+        id: hitId,
+        x: onLeft ? -2.95 + Math.random() * 2.1 : 0.85 + Math.random() * 2.1,
+        y: 0.48 + Math.random() * 1.52,
+        radius: 0.48,
+      };
+    });
+  }
+
   public startNewMatch(
     mode: GameMode,
     playerClub: EgyptianClub,
     opponentClub: EgyptianClub,
     playerProfile: PlayerProfile = DEFAULT_PROFILE_CONSTANTS,
-    registeredPlayerName = 'النبراوي'
+    registeredPlayerName = 'النبراوي',
+    challengeConfig: ChallengeLaunchConfig | null = null
   ) {
     this.mode = mode;
+    this.challengeConfig = challengeConfig;
     this.playerClub = playerClub;
     this.opponentClub = opponentClub;
     this.playerProfile = { ...playerProfile };
@@ -334,14 +454,35 @@ export class PenaltyEngine {
     const effectiveOvr = getEffectiveOverall(playerProfile);
     const fitness = Math.max(0, Math.min(100, playerProfile.fitness));
     const fatigueFactor = fitness < 35 ? 0.82 : fitness < 60 ? 0.91 : 1.0;
+    const injuryShotMult =
+      playerProfile.injuryStatus === 'injured'
+        ? 0.84
+        : playerProfile.injuryStatus === 'minor_strain'
+        ? 0.92
+        : 1.0;
+    const injuryKeeperMult =
+      playerProfile.injuryStatus === 'injured'
+        ? 0.82
+        : playerProfile.injuryStatus === 'minor_strain'
+        ? 0.92
+        : 1.0;
+    const injurySpray =
+      playerProfile.injuryStatus === 'injured'
+        ? 0.42
+        : playerProfile.injuryStatus === 'minor_strain'
+        ? 0.18
+        : 0;
 
     this.playerShotMult =
       (0.76 + ((playerProfile.shotPowerLevel - 40) / 59) * 0.36) *
-      fatigueFactor;
+      fatigueFactor *
+      injuryShotMult;
     this.keeperSpeedMult =
       (0.84 + ((playerProfile.staminaLevel - 40) / 59) * 0.32) *
-      (fitness < 35 ? 0.76 : fitness < 60 ? 0.89 : 1.0);
-    this.fatigueSpray = fitness < 35 ? 0.55 : fitness < 60 ? 0.24 : 0;
+      (fitness < 35 ? 0.76 : fitness < 60 ? 0.89 : 1.0) *
+      injuryKeeperMult;
+    this.fatigueSpray =
+      (fitness < 35 ? 0.55 : fitness < 60 ? 0.24 : 0) + injurySpray;
 
     this.playerStrength = Math.max(
       0.08,
@@ -360,12 +501,47 @@ export class PenaltyEngine {
     this.playerKickSlot =
       this.takerLineup.find((e) => e.isPlayer)?.slot ?? 5;
 
-    this.role = 'shoot';
+    // Spot & wall defaults
+    this.spotPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
+    this.freeKickLevel = 1;
+    this.freeKickHasWall = false;
+    this.wallPositions = [];
+    this.wallJumpY = 0;
+    this.activeTargets = [];
+    this.challengeTimeLeft = 0;
+
+    if (mode === 'freekick') {
+      const fk = challengeConfig?.freeKick ?? FREE_KICK_LEVELS[0];
+      this.freeKickLevel = fk.level;
+      this.freeKickHasWall = fk.hasWall;
+      this.totalRounds = fk.kicksTotal || 3;
+      this.spotPos = {
+        x: fk.offsetX,
+        y: BALL_RADIUS,
+        z: fk.distanceZ,
+      };
+      this.buildFreeKickWall();
+    } else if (mode === 'daily') {
+      this.totalRounds = 1;
+    } else if (mode === 'clutch_match') {
+      this.totalRounds = 3;
+    } else if (mode === 'timed_targets') {
+      this.totalRounds = 99;
+      this.challengeTimeLeft = 45;
+      this.spawnTargets();
+    } else {
+      this.totalRounds = 5;
+    }
+
+    const { dirX, dirZ } = this.getSpotBasis();
+    this.strikerBaseYaw = Math.atan2(-dirX, -dirZ);
+
+    this.role = mode === 'keeper_duel' ? 'save' : 'shoot';
     this.round = 1;
     this.playerScore = 0;
     this.aiScore = 0;
-    this.playerHistory = Array(5).fill('pending');
-    this.aiHistory = Array(5).fill('pending');
+    this.playerHistory = Array(Math.min(5, this.totalRounds)).fill('pending');
+    this.aiHistory = Array(Math.min(5, this.totalRounds)).fill('pending');
     this.streakCount = 0;
     this.coinsEarnedThisMatch = 0;
     this.winBonusAwarded = 0;
@@ -376,6 +552,8 @@ export class PenaltyEngine {
     this.matchGoalsByPlayer = 0;
     this.matchSavesByPlayer = 0;
     this.matchBestSaveScore = 0;
+    this.crossbarHitsCount = 0;
+    this.targetHitsCount = 0;
 
     this.curtainAlpha = 0;
     this.fadeDir = 'none';
@@ -383,18 +561,45 @@ export class PenaltyEngine {
     this.resolveTurnTaker();
     this.resetTurnStateOnly();
 
-    // Start with Club vs Club presentation -> Lineups -> Cinematic Stadium Intro!
-    this.phase = 'prematch_vs';
-    this.stadiumIntroStep = null;
-    this.phaseTimer = 0;
-    this.introCheerTriggered = false;
-    this.crowdExcitement = 0.5;
-    this.strikerPos = { x: -0.45, y: 0, z: 21.6 };
-    this.ballCarried = true;
-    this.updateCarriedBallPos();
-    this.cameraPos = { x: -1.1, y: 2.35, z: -1.75 };
-    this.cameraLook = { x: 0.15, y: 1.7, z: 12.0 };
-    this.banner = null;
+    if (
+      mode === 'shootout' ||
+      mode === 'cup' ||
+      mode === 'super_cup' ||
+      mode === 'league_cup'
+    ) {
+      // Full Club vs Club presentation -> Lineups -> Cinematic Stadium Intro!
+      this.phase = 'prematch_vs';
+      this.stadiumIntroStep = null;
+      this.phaseTimer = 0;
+      this.introCheerTriggered = false;
+      this.crowdExcitement = 0.5;
+      this.strikerPos = { x: -0.45, y: 0, z: 21.6 };
+      this.ballCarried = true;
+      this.updateCarriedBallPos();
+      this.cameraPos = { x: -1.1, y: 2.35, z: -1.75 };
+      this.cameraLook = { x: 0.15, y: 1.7, z: 12.0 };
+      this.banner = null;
+    } else if (mode === 'freekick') {
+      // Free Kicks: solo striker enters from midfield carrying ball (zero standing players)
+      this.stadiumIntroStep = null;
+      this.strikerPos = { x: -0.45, y: 0, z: 21.6 };
+      this.ballCarried = true;
+      this.updateCarriedBallPos();
+      this.cameraPos = { x: 0, y: 2.95, z: 26.8 };
+      this.cameraLook = { x: 0, y: 1.05, z: 10.0 };
+      this.enterTurnIntro();
+    } else {
+      // Fast direct pitch entry for Daily Attempt, Crossbar, Timed Targets, Keeper Duel & Clutch Blitz!
+      this.stadiumIntroStep = null;
+      this.ballCarried = false;
+      this.ballPos = { ...this.spotPos };
+      this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
+      if (this.role === 'save') {
+        this.prepareOpponentShot();
+      }
+      this.resetCamera();
+      this.enterTurnIntro();
+    }
 
     this.emitHud();
     soundEngine.startStadiumAmbience('match');
@@ -436,8 +641,8 @@ export class PenaltyEngine {
     soundEngine.playWhistle();
     this.ballCarried = false;
     this.strikerBend = 0;
-    this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
-    this.strikerPos = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
+    this.ballPos = { ...this.spotPos };
+    this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
     this.stadiumIntroStep = null;
     this.curtainAlpha = 0.85;
     this.fadeDir = 'in';
@@ -450,8 +655,7 @@ export class PenaltyEngine {
     this.activeTakerSlot = slot;
 
     if (this.role === 'shoot') {
-      if (this.mode === 'streak' || this.round > 5) {
-        // Streak & Sudden Death use the player directly
+      if (!this.isTwoSidedShootout() || this.round > this.totalRounds) {
         this.isPlayerKickTurn = true;
         this.activeTakerName = this.registeredPlayerName;
         this.activeTakerNumber = 10;
@@ -512,6 +716,7 @@ export class PenaltyEngine {
     this.joyY = 0;
     this.dpadX = 0;
     this.dpadY = 0;
+    this.curveHold = 0;
 
     this.ballVel = { x: 0, y: 0, z: 0 };
     this.ballSpin = { x: 0, y: 0, z: 0 };
@@ -520,6 +725,9 @@ export class PenaltyEngine {
     this.shotOutcome = null;
     this.hitWoodworkThisShot = false;
     this.hitGoalNetThisShot = false;
+    this.hitTargetThisShot = false;
+    this.hitWallThisShot = false;
+    this.wallJumpY = 0;
 
     this.strikerProgress = 0;
     this.strikerRunStage = 'step_back';
@@ -558,6 +766,58 @@ export class PenaltyEngine {
       this.role === 'shoot' ? this.playerClub : this.opponentClub;
     const clubName =
       this.lang === 'ar' ? activeClub.nameAr : activeClub.nameEn;
+
+    if (this.mode === 'daily') {
+      this.phase = 'turn_intro';
+      this.phaseTimer = 0.7;
+      this.banner = {
+        text: this.texts.playDaily || (this.lang === 'ar' ? 'محاولات يومية' : 'Daily Attempt'),
+        subtext:
+          this.texts.playDailyDesc ||
+          (this.lang === 'ar'
+            ? 'ركلة جزاء واحدة كل يوم · تسجيل = +10 كوينز'
+            : '1 Penalty Today · Goal = +10 Coins'),
+        tone: 'gold',
+      };
+      this.emitHud();
+      return;
+    }
+
+    if (this.mode === 'freekick') {
+      this.phase = 'turn_intro';
+      this.phaseTimer = 0.85;
+      this.banner = {
+        text: `${this.texts.freeKickLevelLabel || (this.lang === 'ar' ? 'ركلة حرة' : 'Free Kick')} #${this.freeKickLevel}`,
+        subtext:
+          this.lang === 'ar'
+            ? 'دخول فردي من منتصف الملعب · وجّه بالجويستيك للفّ الكرة'
+            : 'Midfield Solo Run · Use Joystick to Aim & Bend',
+        tone: 'blue',
+      };
+      this.emitHud();
+      return;
+    }
+
+    if (this.mode === 'crossbar' || this.mode === 'timed_targets' || this.mode === 'keeper_duel') {
+      this.phase = 'turn_intro';
+      this.phaseTimer = 0.85;
+      const title =
+        this.mode === 'crossbar'
+          ? this.texts.crossbarChallengeTitle || 'Crossbar Challenge'
+          : this.mode === 'timed_targets'
+          ? this.texts.timedTargetsTitle || 'Timed Targets'
+          : this.texts.keeperDuelTitle || 'Goalkeeper Duel';
+      const sub =
+        this.mode === 'crossbar'
+          ? this.texts.crossbarChallengeDesc || ''
+          : this.mode === 'timed_targets'
+          ? this.texts.timedTargetsDesc || ''
+          : this.texts.keeperDuelDesc || '';
+      this.banner = { text: title, subtext: sub, tone: 'gold' };
+      this.emitHud();
+      return;
+    }
+
     const turnClubPrefix =
       this.texts.turnNowClub ||
       (this.lang === 'ar' ? 'الدور الآن على فريق' : 'Now Shooting:');
@@ -572,7 +832,7 @@ export class PenaltyEngine {
       : '(Opponent)';
 
     this.phase = 'turn_intro';
-    this.phaseTimer = 0;
+    this.phaseTimer = this.mode === 'clutch_match' ? 0.85 : 0;
     this.banner = {
       text: `${turnClubPrefix} ${clubName} ${teamTag}`,
       subtext:
@@ -582,7 +842,7 @@ export class PenaltyEngine {
               (this.lang === 'ar'
                 ? `ترتيبك #${this.activeTakerSlot} — دورك الآن للتسديد!`
                 : `Order #${this.activeTakerSlot} — Your Turn!`)
-            : `#${this.activeTakerNumber} ${this.activeTakerName} (${this.activeTakerSlot}/5)`
+            : `#${this.activeTakerNumber} ${this.activeTakerName} (${this.activeTakerSlot}/${this.totalRounds})`
           : this.lang === 'ar'
           ? `#${this.activeTakerNumber} ${this.activeTakerName} يستعد للتسديد · اختر الزاوية واضغط أنا جاهز`
           : `#${this.activeTakerNumber} ${this.activeTakerName} stepping up · Pick corner & tap Ready`,
@@ -597,6 +857,29 @@ export class PenaltyEngine {
     this.resetTurnStateOnly();
     this.stadiumIntroStep = null;
 
+    if (
+      this.mode !== 'shootout' &&
+      this.mode !== 'cup' &&
+      this.mode !== 'super_cup' &&
+      this.mode !== 'league_cup' &&
+      this.mode !== 'freekick' &&
+      this.role === 'shoot'
+    ) {
+      // Quick direct turn reset on spot for challenges & blitz
+      this.resetCamera();
+      this.ballCarried = false;
+      this.ballPos = { ...this.spotPos };
+      this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
+      if (this.mode === 'timed_targets') {
+        this.phase = 'aiming';
+        this.banner = null;
+        this.emitHud();
+      } else {
+        this.enterTurnIntro();
+      }
+      return;
+    }
+
     if (this.role === 'shoot') {
       this.ballCarried = true;
       this.strikerPos = { x: -0.45, y: 0, z: 21.6 };
@@ -606,8 +889,8 @@ export class PenaltyEngine {
     } else {
       this.resetCamera();
       this.ballCarried = false;
-      this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
-      this.strikerPos = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
+      this.ballPos = { ...this.spotPos };
+      this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
       this.prepareOpponentShot();
     }
 
@@ -615,7 +898,6 @@ export class PenaltyEngine {
   }
 
   private updateCarriedBallPos() {
-    // Centered cleanly in front of chest so both hands visibly cradle the ball
     this.ballPos = {
       x: this.strikerPos.x,
       y: 0.98 - this.strikerBend * 0.52,
@@ -624,12 +906,13 @@ export class PenaltyEngine {
   }
 
   private resetCamera() {
-    this.cameraPos = { ...DEFAULT_CAM_POS };
-    this.cameraLook = { ...DEFAULT_CAM_LOOK };
+    const cam = this.getDefaultCam();
+    this.cameraPos = { ...cam.pos };
+    this.cameraLook = { ...cam.look };
   }
 
   private prepareOpponentShot() {
-    const s = this.opponentStrength; // ~0.08 .. 0.92
+    const s = this.opponentStrength;
     const zones = [
       { x: -3.05, y: 0.52 },
       { x: -2.95, y: 1.88 },
@@ -750,6 +1033,23 @@ export class PenaltyEngine {
     this.emitHud();
   }
 
+  public adjustCurve(delta: number) {
+    if (
+      this.role !== 'shoot' ||
+      !this.isPlayerKickTurn ||
+      (this.phase !== 'aiming' && this.phase !== 'charging')
+    ) {
+      return;
+    }
+    this.curveHold = Math.max(-1, Math.min(1, this.curveHold + delta));
+  }
+
+  private getPlayerShotSpinY(): number {
+    const baseCurl = -(this.aimX - this.spotPos.x * 0.4) * 1.15;
+    const manualCurl = this.curveHold * 3.85;
+    return baseCurl + manualCurl;
+  }
+
   public releaseCharge() {
     if (
       this.role !== 'shoot' ||
@@ -760,7 +1060,7 @@ export class PenaltyEngine {
     }
     this.isCharging = false;
 
-    const spinY = -this.aimX * 1.95 - 0.35;
+    const spinY = this.getPlayerShotSpinY();
     this.queuedShot = {
       tx: this.aimX,
       ty: this.aimY,
@@ -781,7 +1081,15 @@ export class PenaltyEngine {
   }
 
   private planAiKeeperDive(tx: number, ty: number) {
-    const s = this.opponentStrength; // 0.08..0.92
+    // In Crossbar challenge, GK shouldn't catch balls intended for crossbar/posts too aggressively
+    if (this.mode === 'crossbar' || this.mode === 'timed_targets') {
+      this.aiKeeperReactionDelay = 0.34;
+      this.aiKeeperReacted = false;
+      this.aiKeeperPlannedDive = tx < 0 ? 'right-low' : 'left-low';
+      return;
+    }
+
+    const s = this.opponentStrength;
     const smartChance = 0.28 + s * 0.54;
     const reaction = 0.24 - s * 0.16;
     this.aiKeeperReactionDelay = reaction;
@@ -918,7 +1226,6 @@ export class PenaltyEngine {
       return;
     }
 
-    // Realistic grounded athletic dive targets & apex arcs
     switch (dir) {
       case 'left-high':
         this.keeperTarget = { x: -2.66, y: 1.58, z: 0.2 };
@@ -949,7 +1256,8 @@ export class PenaltyEngine {
 
     const powerScale =
       this.role === 'shoot' && this.isPlayerKickTurn ? this.playerShotMult : 1;
-    const speed = (22 + power * 15.0) * powerScale;
+    const baseSpeed = this.mode === 'freekick' ? 25.5 : 22;
+    const speed = (baseSpeed + power * 15.0) * powerScale;
     let targetX = tx;
     let targetY = ty;
 
@@ -1030,10 +1338,11 @@ export class PenaltyEngine {
     }
 
     const power = this.phase === 'charging' ? this.power : 0.7;
-    const spinY = -this.aimX * 1.95 - 0.35;
-    const speed = (22 + power * 15.0) * this.playerShotMult;
+    const spinY = this.getPlayerShotSpinY();
+    const baseSpeed = this.mode === 'freekick' ? 25.5 : 22;
+    const speed = (baseSpeed + power * 15.0) * this.playerShotMult;
 
-    let targetX = this.aimX;
+    const targetX = this.aimX;
     let targetY = this.aimY;
     if (power > 0.85) {
       const over = (power - 0.85) / 0.15;
@@ -1042,7 +1351,7 @@ export class PenaltyEngine {
 
     const dx = targetX - this.ballPos.x;
     const dy = targetY - this.ballPos.y;
-    const dz = -PENALTY_Z;
+    const dz = 0 - this.ballPos.z;
     const dist = Math.hypot(dx, dy, dz);
     const tFlight = dist / speed;
     const g = 9.81;
@@ -1114,7 +1423,7 @@ export class PenaltyEngine {
       this.shakeTime = Math.max(0, this.shakeTime - clampedDt);
     }
 
-    // High-impact elastic spring + 2D neighbor wave ripple propagation for dramatic goal net animation
+    // High-impact elastic spring + 2D neighbor wave ripple propagation for goal net animation
     for (let r = 0; r < this.netRows; r++) {
       for (let c = 0; c < this.netCols; c++) {
         const node = this.netNodes[r * this.netCols + c];
@@ -1126,7 +1435,6 @@ export class PenaltyEngine {
             : 6.8;
         const damping = 2.25;
 
-        // Neighbor wave coupling
         let sumZ = 0;
         let count = 0;
         if (r > 0) {
@@ -1162,7 +1470,7 @@ export class PenaltyEngine {
       }
     }
 
-    // Fade-to-black curtain transition (gradual smooth cinema dip)
+    // Fade-to-black curtain transition
     if (this.fadeDir === 'out') {
       this.curtainAlpha = Math.min(1, this.curtainAlpha + clampedDt * 2.35);
       if (this.curtainAlpha >= 1) {
@@ -1176,6 +1484,37 @@ export class PenaltyEngine {
       this.curtainAlpha = Math.max(0, this.curtainAlpha - clampedDt * 2.35);
       if (this.curtainAlpha <= 0) {
         this.fadeDir = 'none';
+      }
+    }
+
+    // Timed Targets countdown clock
+    if (
+      this.mode === 'timed_targets' &&
+      this.phase !== 'turn_intro' &&
+      this.phase !== 'winning_celebration' &&
+      this.phase !== 'match_over'
+    ) {
+      this.challengeTimeLeft = Math.max(0, this.challengeTimeLeft - clampedDt);
+      this.timerHudCooldown += clampedDt;
+      if (this.timerHudCooldown >= 0.25) {
+        this.timerHudCooldown = 0;
+        this.emitHud();
+      }
+      if (this.challengeTimeLeft <= 0 && !this.matchWinner) {
+        const won = this.playerScore >= 4;
+        if (this.onMatchRecordCallback) {
+          this.coinsEarnedThisMatch += this.onMatchRecordCallback(
+            won ? 'goal' : 'missed',
+            'shoot',
+            true,
+            won ? 'player' : 'ai',
+            this.streakCount,
+            true,
+            0
+          );
+        }
+        this.finishMatch(won ? 'player' : 'ai');
+        return;
       }
     }
 
@@ -1197,7 +1536,7 @@ export class PenaltyEngine {
       return;
     }
 
-    // UNHURRIED CINEMATIC STADIUM ENTRANCE (~10.2s): Dynamic Colorful Stadium Drone -> Spaced Midfield Lineup -> Both-Hands Ball Walk & Spot -> Fade Black -> Night Shooting View
+    // STADIUM ENTRANCE (~10.2s)
     if (this.phase === 'stadium_intro') {
       this.phaseTimer += clampedDt;
       const tTotal = this.phaseTimer;
@@ -1208,7 +1547,6 @@ export class PenaltyEngine {
           this.emitHud();
         }
         const k = tTotal / 4.0;
-        const ease = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
         if (k < 0.48) {
           const k1 = k / 0.48;
           const e1 = k1 * k1 * (3 - 2 * k1);
@@ -1236,7 +1574,6 @@ export class PenaltyEngine {
             z: -10.0 + 18.0 * e2,
           };
         }
-        void ease;
       } else if (tTotal < 6.8) {
         if (this.stadiumIntroStep !== 'midfield') {
           this.stadiumIntroStep = 'midfield';
@@ -1316,8 +1653,8 @@ export class PenaltyEngine {
       } else if (this.fadeDir === 'none') {
         this.strikerBend = 0;
         this.ballCarried = false;
-        this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
-        this.strikerPos = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
+        this.ballPos = { ...this.spotPos };
+        this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
         this.phase = 'fading';
         this.fadeDir = 'out';
         this.pendingActionAfterFade = () => {
@@ -1329,16 +1666,21 @@ export class PenaltyEngine {
       return;
     }
 
-    // Phase 0: Readable Turn Intro Pause (~1.9s) announcing which club & player shoots now
+    // Phase 0: Turn Intro Pause
     if (this.phase === 'turn_intro') {
       this.phaseTimer += clampedDt;
       if (this.phaseTimer >= 1.9) {
         this.banner = null;
         this.phaseTimer = 0;
+        const hasWalkUpMode =
+          this.mode === 'shootout' ||
+          this.mode === 'cup' ||
+          this.mode === 'super_cup' ||
+          this.mode === 'league_cup' ||
+          this.mode === 'freekick';
         if (
           this.role === 'shoot' &&
-          this.round === 1 &&
-          !this.ballCarried
+          ((this.round === 1 && !this.ballCarried) || !hasWalkUpMode)
         ) {
           this.phase = 'aiming';
           if (!this.isPlayerKickTurn) {
@@ -1353,38 +1695,38 @@ export class PenaltyEngine {
       return;
     }
 
-    // Phase 1: Long dramatic walk-up from the 4 waiting teammates in midfield up to the penalty box
+    // Phase 1: Walk-up from midfield carrying ball (shootout, cups & free kicks)
     if (this.phase === 'walk_up') {
-      const walkDuration = this.isPlayerKickTurn ? 2.5 : 1.6;
+      const walkDuration =
+        this.mode === 'freekick' ? 1.55 : this.isPlayerKickTurn ? 2.5 : 1.6;
       this.phaseTimer += clampedDt;
       const t = Math.min(1, this.phaseTimer / walkDuration);
       this.strikerKickCycle += clampedDt * 7.2;
 
       const startX = -0.45;
       const startZ = 21.6;
-      const spotApproachX = -0.14;
-      const spotApproachZ = PENALTY_Z + 0.42;
+      const approachPos = this.computeStrikerSpotOffset(0.42, 0.14);
       const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 
       this.strikerPos = {
-        x: startX + (spotApproachX - startX) * ease,
+        x: startX + (approachPos.x - startX) * ease,
         y: 0,
-        z: startZ + (spotApproachZ - startZ) * ease,
+        z: startZ + (approachPos.z - startZ) * ease,
       };
       this.ballCarried = true;
       this.strikerBend = 0;
       this.updateCarriedBallPos();
 
-      // Smoothly glide camera with the player as he walks from midfield into 2.5D penalty view
+      const camBase = this.getDefaultCam();
       this.cameraPos = {
-        x: DEFAULT_CAM_POS.x * ease,
-        y: 2.95 + (DEFAULT_CAM_POS.y - 2.95) * ease,
-        z: 26.8 + (DEFAULT_CAM_POS.z - 26.8) * ease,
+        x: camBase.pos.x * ease,
+        y: 2.95 + (camBase.pos.y - 2.95) * ease,
+        z: 26.8 + (camBase.pos.z - 26.8) * ease,
       };
       this.cameraLook = {
-        x: DEFAULT_CAM_LOOK.x * ease,
-        y: 1.05 + (DEFAULT_CAM_LOOK.y - 1.05) * ease,
-        z: 10.0 + (DEFAULT_CAM_LOOK.z - 10.0) * ease,
+        x: camBase.look.x * ease,
+        y: 1.05 + (camBase.look.y - 1.05) * ease,
+        z: 10.0 + (camBase.look.z - 10.0) * ease,
       };
 
       if (t >= 1) {
@@ -1396,45 +1738,43 @@ export class PenaltyEngine {
       }
     }
 
-    // Phase 2: Bend down, set ball on penalty spot, then step back left-of-ball to right-foot stance
+    // Phase 2: Bend down, set ball on spot, step back to right-foot stance
     if (this.phase === 'place_ball') {
-      const placeDuration = this.isPlayerKickTurn ? 0.85 : 0.48;
+      const placeDuration = this.isPlayerKickTurn ? 0.78 : 0.48;
       this.phaseTimer += clampedDt;
       const t = Math.min(1, this.phaseTimer / placeDuration);
+
+      const approachPos = this.computeStrikerSpotOffset(0.42, 0.14);
+      const poisePos = this.computeStrikerSpotOffset(1.38, 0.32);
 
       if (t < 0.48) {
         const k = t / 0.48;
         this.strikerBend = Math.sin(k * Math.PI * 0.5);
         this.ballCarried = true;
         this.ballPos = {
-          x: -0.06 * (1 - k),
+          x: approachPos.x * 0.4 + this.spotPos.x * (0.6 + 0.4 * k),
           y: 0.75 * (1 - k) + BALL_RADIUS * k,
-          z: PENALTY_Z + 0.08 * (1 - k),
+          z: approachPos.z * (1 - k) + this.spotPos.z * k,
         };
       } else {
         const k = (t - 0.48) / 0.52;
         this.ballCarried = false;
-        this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
+        this.ballPos = { ...this.spotPos };
         this.strikerBend = (1 - k) * 0.8;
         this.strikerKickCycle += clampedDt * 6.5;
 
-        const startX = -0.14;
-        const startZ = PENALTY_Z + 0.42;
-        const endX = -0.32;
-        const endZ = PENALTY_Z + 1.38;
         this.strikerPos = {
-          x: startX + (endX - startX) * k,
+          x: approachPos.x + (poisePos.x - approachPos.x) * k,
           y: 0,
-          z: startZ + (endZ - startZ) * k,
+          z: approachPos.z + (poisePos.z - approachPos.z) * k,
         };
       }
 
       if (t >= 1 && this.fadeDir === 'none') {
-        // Fade to black smoothly after placing the ball on the spot -> fade into calm aiming framing
         this.strikerBend = 0;
         this.ballCarried = false;
-        this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
-        this.strikerPos = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
+        this.ballPos = { ...this.spotPos };
+        this.strikerPos = poisePos;
         this.strikerKickCycle = 0;
         this.phase = 'fading';
         this.fadeDir = 'out';
@@ -1451,21 +1791,34 @@ export class PenaltyEngine {
       }
     }
 
-    // D-Pad gliding
+    // D-Pad & Joystick aiming + Curve Bending (holding Left/Right bends curve)
     if (
       this.role === 'shoot' &&
       this.isPlayerKickTurn &&
-      (this.phase === 'aiming' || this.phase === 'charging') &&
-      (this.dpadX !== 0 || this.dpadY !== 0)
+      (this.phase === 'aiming' || this.phase === 'charging')
     ) {
-      this.aimX = Math.max(
-        -4.15,
-        Math.min(4.15, this.aimX + this.dpadX * 5.2 * clampedDt)
-      );
-      this.aimY = Math.max(
-        0.18,
-        Math.min(3.1, this.aimY - this.dpadY * 3.4 * clampedDt)
-      );
+      if (this.dpadX !== 0 || this.dpadY !== 0) {
+        this.aimX = Math.max(
+          -4.15,
+          Math.min(4.15, this.aimX + this.dpadX * 5.2 * clampedDt)
+        );
+        this.aimY = Math.max(
+          0.18,
+          Math.min(3.1, this.aimY - this.dpadY * 3.4 * clampedDt)
+        );
+        if (this.dpadX !== 0) {
+          this.curveHold = Math.max(
+            -1,
+            Math.min(1, this.curveHold + this.dpadX * 1.45 * clampedDt)
+          );
+        }
+      }
+      if (Math.abs(this.joyX) > 0.35) {
+        this.curveHold = Math.max(
+          -1,
+          Math.min(1, this.curveHold + this.joyX * 1.35 * clampedDt)
+        );
+      }
     } else if (
       this.role === 'save' &&
       this.phase === 'aiming' &&
@@ -1474,7 +1827,7 @@ export class PenaltyEngine {
       this.moveKeeperLateral(this.dpadX * 3.2 * clampedDt);
     }
 
-    // AI star teammate brief poise before stepping back & shooting
+    // AI star teammate brief poise
     if (
       this.phase === 'aiming' &&
       this.role === 'shoot' &&
@@ -1499,12 +1852,13 @@ export class PenaltyEngine {
       this.phaseTimer += clampedDt;
     }
 
-    // Real Fitness & Stamina impact: low fitness adds gentle realistic aim sway & speeds up power bar timing
+    // Fitness & Injury sway impact
     if (
       this.role === 'shoot' &&
       this.isPlayerKickTurn &&
       (this.phase === 'aiming' || this.phase === 'charging') &&
-      this.playerProfile.fitness < 60 &&
+      (this.playerProfile.fitness < 60 ||
+        this.playerProfile.injuryStatus !== 'healthy') &&
       this.dpadX === 0 &&
       this.dpadY === 0 &&
       Math.abs(this.joyX) < 0.08 &&
@@ -1512,8 +1866,19 @@ export class PenaltyEngine {
     ) {
       const staminaShield =
         1 - ((this.playerProfile.staminaLevel - 40) / 59) * 0.42;
-      const swayAmp =
-        (this.playerProfile.fitness < 35 ? 0.52 : 0.24) * staminaShield;
+      const injAmp =
+        this.playerProfile.injuryStatus === 'injured'
+          ? 0.42
+          : this.playerProfile.injuryStatus === 'minor_strain'
+          ? 0.18
+          : 0;
+      const fitAmp =
+        this.playerProfile.fitness < 35
+          ? 0.52
+          : this.playerProfile.fitness < 60
+          ? 0.24
+          : 0;
+      const swayAmp = (fitAmp + injAmp) * staminaShield;
       this.aimX = Math.max(
         -4.15,
         Math.min(
@@ -1560,10 +1925,7 @@ export class PenaltyEngine {
       }
     }
 
-    // Realistic Penalty Run-Up (1-2 steps visible behind ball -> crisp step to the left -> curved sprint -> right-foot strike):
-    // Stage 1 (0.00..0.46s): Quick realistic 1-step sidestep left (-0.32 -> -1.06) & slight half-step back (stays in full view!)
-    // Stage 2 (0.46..1.08s): Curved athletic run forward from the left toward the ball
-    // Stage 3 (1.08..1.28s): Plant left foot beside ball & whip right leg cleanly through impact!
+    // Realistic Penalty / Free-Kick Run-Up relative to spotPos
     if (this.phase === 'running') {
       const stepBackEnd = 0.46;
       const sprintEnd = 1.08;
@@ -1571,12 +1933,9 @@ export class PenaltyEngine {
       this.phaseTimer += clampedDt;
       this.strikerProgress = Math.min(1, this.phaseTimer / strikeEnd);
 
-      const poiseX = -0.32;
-      const poiseZ = PENALTY_Z + 1.38;
-      const backX = -1.06;
-      const backZ = PENALTY_Z + 1.72;
-      const plantX = -0.24;
-      const plantZ = PENALTY_Z + 0.34;
+      const poise = this.computeStrikerSpotOffset(1.38, 0.32);
+      const back = this.computeStrikerSpotOffset(1.72, 1.06);
+      const plant = this.computeStrikerSpotOffset(0.34, 0.24);
 
       if (this.phaseTimer < stepBackEnd) {
         this.strikerRunStage = 'step_back';
@@ -1586,9 +1945,9 @@ export class PenaltyEngine {
         this.strikerKickCycle += clampedDt * 5.2;
         this.strikerStrikeSwing = 0;
         this.strikerPos = {
-          x: poiseX + (backX - poiseX) * ease,
+          x: poise.x + (back.x - poise.x) * ease,
           y: 0,
-          z: poiseZ + (backZ - poiseZ) * ease,
+          z: poise.z + (back.z - poise.z) * ease,
         };
       } else if (this.phaseTimer < sprintEnd) {
         this.strikerRunStage = 'sprint';
@@ -1597,22 +1956,22 @@ export class PenaltyEngine {
         const accel = p * p * (1.5 - 0.5 * p);
         this.strikerKickCycle += clampedDt * (6.0 + p * 9.5);
         this.strikerStrikeSwing = 0;
-        const arcBowX = -Math.sin(p * Math.PI) * 0.14;
+        const { rightX } = this.getSpotBasis();
+        const arcBowX = -Math.sin(p * Math.PI) * 0.14 * rightX;
         this.strikerPos = {
-          x: backX + (plantX - backX) * accel + arcBowX,
+          x: back.x + (plant.x - back.x) * accel + arcBowX,
           y: 0,
-          z: backZ + (plantZ - backZ) * accel,
+          z: back.z + (plant.z - back.z) * accel,
         };
       } else {
         this.strikerRunStage = 'kick_windup';
         const p = Math.min(1, (this.phaseTimer - sprintEnd) / (strikeEnd - sprintEnd));
         this.strikerStageProgress = p;
-        this.strikerStrikeSwing = p < 0.52 ? -Math.sin((p / 0.52) * Math.PI * 0.5) : -1 + ((p - 0.52) / 0.48) * 1.95;
-        this.strikerPos = {
-          x: plantX,
-          y: 0,
-          z: plantZ,
-        };
+        this.strikerStrikeSwing =
+          p < 0.52
+            ? -Math.sin((p / 0.52) * Math.PI * 0.5)
+            : -1 + ((p - 0.52) / 0.48) * 1.95;
+        this.strikerPos = { ...plant };
       }
 
       if (this.phaseTimer >= strikeEnd && !this.strikerHasKicked) {
@@ -1628,6 +1987,12 @@ export class PenaltyEngine {
         this.strikerProgress + clampedDt * 1.4
       );
       this.strikerStrikeSwing = Math.min(1, this.strikerStrikeSwing + clampedDt * 4.5);
+
+      // Wall defenders leap!
+      if (this.wallPositions.length > 0) {
+        const jumpP = Math.min(1, this.phaseTimer / 0.65);
+        this.wallJumpY = Math.sin(jumpP * Math.PI) * 0.55;
+      }
 
       // AI keeper reaction in shoot mode
       if (
@@ -1651,7 +2016,6 @@ export class PenaltyEngine {
         this.keeperPos.x =
           this.keeperDiveStartX +
           (this.keeperTarget.x - this.keeperDiveStartX) * horizEase;
-        // Parabolic gravity-faithful dive height: explosive push-off to apex, natural arc toward turf landing
         const arc =
           this.keeperDiveDir === 'center'
             ? Math.sin(Math.min(1, p) * Math.PI)
@@ -1669,27 +2033,31 @@ export class PenaltyEngine {
       this.ballTrail.push({ ...this.ballPos });
       if (this.ballTrail.length > 14) this.ballTrail.shift();
 
-      // Gentle 2.5D follow zoom keeping goal & ball in commanding focus
+      const camBase = this.getDefaultCam();
       const progress = Math.max(
         0,
-        Math.min(1, (PENALTY_Z - this.ballPos.z) / PENALTY_Z)
+        Math.min(1, (this.spotPos.z - this.ballPos.z) / Math.max(1, this.spotPos.z))
       );
-      this.cameraPos.z = DEFAULT_CAM_POS.z - progress * 1.15;
-      this.cameraPos.x = DEFAULT_CAM_POS.x + this.ballPos.x * 0.12;
-      this.cameraLook.x = DEFAULT_CAM_LOOK.x + this.ballPos.x * 0.18;
+      this.cameraPos.z = camBase.pos.z - progress * 1.15;
+      this.cameraPos.x = camBase.pos.x + (this.ballPos.x - camBase.pos.x) * 0.14;
+      this.cameraLook.x = camBase.look.x + this.ballPos.x * 0.18;
 
       if (
         !this.shotResolved &&
         (this.ballPos.z < -GOAL_DEPTH - 2.1 ||
-          this.phaseTimer > 2.4 ||
-          (this.ballVel.z > 0.5 && this.ballPos.z > 4.2))
+          this.phaseTimer > 2.6 ||
+          (this.ballVel.z > 0.5 && this.ballPos.z > Math.max(4.2, this.spotPos.z * 0.7)))
       ) {
-        this.resolveShot(this.shotOutcome ?? 'missed', 0);
+        this.resolveShot(
+          this.hitWoodworkThisShot ? 'woodwork' : this.shotOutcome ?? 'missed',
+          0
+        );
       }
     }
 
     if (this.phase === 'result') {
       this.phaseTimer += clampedDt;
+      this.wallJumpY = Math.max(0, this.wallJumpY - clampedDt * 2.2);
       this.stepBallPhysics(clampedDt * 0.7);
       if (this.keeperDiveDir) {
         this.keeperDiveProgress = Math.min(
@@ -1700,14 +2068,25 @@ export class PenaltyEngine {
         this.keeperPos.x =
           this.keeperDiveStartX +
           (this.keeperTarget.x - this.keeperDiveStartX) * slideEase;
-        // Smooth turf landing & deceleration rebound rather than floating or instant snap
         this.keeperPos.y = Math.max(0.0, this.keeperPos.y - clampedDt * 2.3);
       }
 
-      if (this.phaseTimer >= 1.9) {
+      const waitDur =
+        this.mode === 'timed_targets' ? 0.68 : this.mode === 'daily' ? 1.55 : 1.9;
+      if (this.phaseTimer >= waitDur) {
         const check = this.evaluateMatchEnd();
         if (check.ended && check.winner) {
-          this.startWinningCelebration(check.winner);
+          if (
+            this.mode === 'daily' &&
+            check.winner === 'ai'
+          ) {
+            this.finishMatch('ai');
+          } else {
+            this.startWinningCelebration(check.winner);
+          }
+        } else if (this.mode === 'timed_targets') {
+          this.round++;
+          this.resetTurnEntities();
         } else {
           this.phase = 'huddle';
           this.phaseTimer = 0;
@@ -1716,7 +2095,7 @@ export class PenaltyEngine {
       }
     }
 
-    // Match-Winning Corner Flag Celebration (~2.95s): Winners sprint to corner flag while losers drop onto the turf!
+    // Match-Winning Corner Flag Celebration
     if (this.phase === 'winning_celebration') {
       this.phaseTimer += clampedDt;
       const dur = 2.95;
@@ -1726,23 +2105,24 @@ export class PenaltyEngine {
       const cornerZ = 1.2;
 
       const strikerWon = (this.role === 'shoot') === (winner === 'player');
+      const plantOrigin = this.computeStrikerSpotOffset(0.34, 0.24);
       if (strikerWon) {
         const runEase = 1 - Math.pow(1 - Math.min(1, p * 1.15), 2);
         this.strikerKickCycle += clampedDt * 12.5;
         this.strikerPos = {
-          x: -0.24 + (cornerX - -0.24) * runEase,
+          x: plantOrigin.x + (cornerX - plantOrigin.x) * runEase,
           y: 0,
-          z: PENALTY_Z + 0.34 + (cornerZ - (PENALTY_Z + 0.34)) * runEase,
+          z: plantOrigin.z + (cornerZ - plantOrigin.z) * runEase,
         };
       } else {
-        // Winning keeper celebrates & sprints out toward corner!
         const gkEase = 1 - Math.pow(1 - Math.min(1, p * 1.1), 2);
-        this.keeperPos.x = this.keeperPos.x + (cornerX * 0.86 - this.keeperPos.x) * Math.min(1, clampedDt * 3.2);
+        this.keeperPos.x =
+          this.keeperPos.x +
+          (cornerX * 0.86 - this.keeperPos.x) * Math.min(1, clampedDt * 3.2);
         this.keeperPos.z = 0.2 + (cornerZ + 0.9 - 0.2) * gkEase;
         this.keeperPos.y = Math.abs(Math.sin(p * Math.PI * 5)) * 0.28;
       }
 
-      // Smooth cinematic tracking camera framing the corner flag group celebration
       const camEase = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
       const targetCamX = cornerX * 0.52;
       const targetCamY = 2.65;
@@ -1750,7 +2130,8 @@ export class PenaltyEngine {
       this.cameraPos.x += (targetCamX - this.cameraPos.x) * Math.min(1, clampedDt * 3.8);
       this.cameraPos.y += (targetCamY - this.cameraPos.y) * Math.min(1, clampedDt * 3.8);
       this.cameraPos.z += (targetCamZ - this.cameraPos.z) * Math.min(1, clampedDt * 3.8);
-      this.cameraLook.x += (cornerX * 0.85 * camEase - this.cameraLook.x) * Math.min(1, clampedDt * 4.2);
+      this.cameraLook.x +=
+        (cornerX * 0.85 * camEase - this.cameraLook.x) * Math.min(1, clampedDt * 4.2);
       this.cameraLook.y += (0.85 - this.cameraLook.y) * Math.min(1, clampedDt * 4.2);
       this.cameraLook.z += (cornerZ - this.cameraLook.z) * Math.min(1, clampedDt * 4.2);
 
@@ -1760,17 +2141,18 @@ export class PenaltyEngine {
       return;
     }
 
-    // Between-kicks Team Huddle showcase back near the midfield circle
+    // Between-kicks Huddle
     if (this.phase === 'huddle') {
       this.phaseTimer += clampedDt;
+      const camBase = this.getDefaultCam();
       const t = Math.min(1, this.phaseTimer / 0.65);
       const ease = 1 - Math.pow(1 - t, 2);
-      this.cameraPos.x = this.cameraPos.x * (1 - ease);
-      this.cameraPos.y = DEFAULT_CAM_POS.y + 1.45 * ease;
-      this.cameraPos.z = DEFAULT_CAM_POS.z + 10.5 * ease;
+      this.cameraPos.x = camBase.pos.x * (1 - ease);
+      this.cameraPos.y = camBase.pos.y + 1.45 * ease;
+      this.cameraPos.z = camBase.pos.z + 10.5 * ease;
       this.cameraLook.x = 0;
       this.cameraLook.y = 1.1;
-      this.cameraLook.z = DEFAULT_CAM_LOOK.z + 15.5 * ease;
+      this.cameraLook.z = camBase.look.z + 15.5 * ease;
 
       if (this.phaseTimer >= 1.55 && this.fadeDir === 'none') {
         this.startFadeToNextTurn();
@@ -1786,7 +2168,6 @@ export class PenaltyEngine {
       magnusFactor * (this.ballSpin.y / 3.3) * -this.ballVel.z * dt;
     this.ballVel.y -= g * dt;
 
-    // Subtle realistic air drag
     const airDrag = Math.max(0.92, 1 - 0.022 * dt);
     this.ballVel.x *= airDrag;
     this.ballVel.z *= airDrag;
@@ -1808,6 +2189,66 @@ export class PenaltyEngine {
       this.ballSpin.y *= 0.8;
     }
 
+    // Free-Kick Jumping Wall Collision
+    if (
+      !this.shotResolved &&
+      !this.hitWallThisShot &&
+      this.wallPositions.length > 0 &&
+      this.ballVel.z < 0
+    ) {
+      for (const wp of this.wallPositions) {
+        const dWall = Math.hypot(this.ballPos.x - wp.x, this.ballPos.z - wp.z);
+        if (
+          dWall < 0.34 + BALL_RADIUS &&
+          this.ballPos.y >= this.wallJumpY &&
+          this.ballPos.y <= this.wallJumpY + 1.88
+        ) {
+          this.hitWallThisShot = true;
+          this.ballVel.z = Math.abs(this.ballVel.z) * 0.44 + 2.2;
+          this.ballVel.x += (this.ballPos.x - wp.x) * 4.8;
+          this.ballVel.y = Math.max(1.8, this.ballVel.y * 0.4 + 2.0);
+          soundEngine.playSave();
+          this.triggerShake(0.22, 6);
+          this.resolveShot('saved', 55);
+          return;
+        }
+      }
+    }
+
+    // Timed Targets Hit Check
+    if (
+      !this.shotResolved &&
+      this.mode === 'timed_targets' &&
+      this.ballPos.z <= 0.35 &&
+      this.ballPos.z >= -0.95
+    ) {
+      for (const tgt of this.activeTargets) {
+        const dTarget = Math.hypot(this.ballPos.x - tgt.x, this.ballPos.y - tgt.y);
+        if (dTarget <= tgt.radius + BALL_RADIUS + 0.14) {
+          this.hitTargetThisShot = true;
+          this.targetHitsCount += 1;
+          for (let i = 0; i < 20; i++) {
+            this.particles.push({
+              x: tgt.x,
+              y: tgt.y,
+              z: 0,
+              vx: (Math.random() - 0.5) * 6,
+              vy: 1.5 + Math.random() * 4.5,
+              vz: (Math.random() - 0.5) * 3,
+              color: i % 2 === 0 ? '#22d3ee' : '#facc15',
+              size: 4,
+              life: 0,
+              maxLife: 0.75,
+            });
+          }
+          this.respawnTarget(tgt.id);
+          this.resolveShot('goal', 0);
+          return;
+        }
+      }
+    }
+
+    // Goalposts & Crossbar collision
     const postR = 0.068 + BALL_RADIUS;
     if (Math.abs(this.ballPos.z) < postR && !this.hitGoalNetThisShot) {
       const dLeft = Math.hypot(this.ballPos.x + GOAL_HALF_W, this.ballPos.z);
@@ -1835,13 +2276,14 @@ export class PenaltyEngine {
       }
     }
 
+    // Goalkeeper Glove Collision
     if (
       !this.shotResolved &&
+      this.mode !== 'timed_targets' &&
       this.ballVel.z < 0 &&
       this.ballPos.z <= 0.58 &&
       this.ballPos.z >= -0.15
     ) {
-      // Shift keeper collision center toward outstretched gloved hands during any-angle dives
       let gloveOffsetX = 0;
       let gloveOffsetY = 0.9;
       if (this.keeperDiveDir) {
@@ -1899,7 +2341,11 @@ export class PenaltyEngine {
       Math.abs(this.ballPos.x) < GOAL_HALF_W - 0.05 &&
       this.ballPos.y < GOAL_H - 0.04
     ) {
-      this.resolveShot('goal', 0);
+      if (this.mode === 'timed_targets' && !this.hitTargetThisShot) {
+        this.resolveShot('missed', 0);
+      } else {
+        this.resolveShot('goal', 0);
+      }
     }
 
     if (
@@ -1907,7 +2353,6 @@ export class PenaltyEngine {
       this.ballPos.y <= GOAL_H &&
       this.ballPos.z < 0
     ) {
-      // Deep Elastic Net Pocket Physics — ball stretches the net up to ~1.15m behind goal frame!
       const netPlaneZ = -GOAL_DEPTH + BALL_RADIUS;
       if (this.ballPos.z <= netPlaneZ) {
         if (!this.hitGoalNetThisShot) {
@@ -1918,7 +2363,6 @@ export class PenaltyEngine {
             Math.max(12, Math.abs(this.ballVel.z))
           );
         } else {
-          // Continuous pocket push while ball drives deep into the net
           this.impulseNet(
             this.ballPos.x,
             this.ballPos.y,
@@ -1929,7 +2373,6 @@ export class PenaltyEngine {
         const penetration = netPlaneZ - this.ballPos.z;
         const maxPocket = 1.12;
         if (this.ballVel.z < 0) {
-          // Elastic net deceleration proportional to stretch depth
           this.ballVel.z += Math.min(28, 12 + penetration * 32) * dt * 8.5;
           if (this.ballVel.z > -1.2 && penetration > 0.35) {
             this.ballVel.z = 2.4;
@@ -1974,6 +2417,10 @@ export class PenaltyEngine {
     this.hitWoodworkThisShot = true;
     soundEngine.playCrossbar();
     this.triggerShake(0.28, 9);
+    if (this.mode === 'crossbar' && !this.shotResolved) {
+      this.crossbarHitsCount += 1;
+      this.resolveShot('woodwork', 0);
+    }
   }
 
   private impulseNet(wx: number, wy: number, impactSpeed: number) {
@@ -1986,7 +2433,6 @@ export class PenaltyEngine {
       if (dist < radius) {
         const falloff = Math.pow(1 - dist / radius, 1.15);
         node.velZ -= force * falloff * 2.15;
-        // Pull surrounding net dramatically toward impact pocket
         if (dist > 0.08) {
           node.velX -= (dx / dist) * force * falloff * 0.65;
           node.velY -= (dy / dist) * force * falloff * 0.6;
@@ -2003,7 +2449,9 @@ export class PenaltyEngine {
   private resolveShot(outcome: ShotOutcome, saveQuality: number) {
     if (this.shotResolved) return;
     this.shotResolved = true;
-    this.shotOutcome = outcome;
+    const effectiveOutcome: ShotOutcome =
+      this.mode === 'crossbar' && this.hitWoodworkThisShot ? 'woodwork' : outcome;
+    this.shotOutcome = effectiveOutcome;
     this.preselectedDive = null;
     this.phase = 'result';
     this.phaseTimer = 0;
@@ -2025,7 +2473,34 @@ export class PenaltyEngine {
     const defendingClubName =
       this.lang === 'ar' ? defendingClub.nameAr : defendingClub.nameEn;
 
-    if (outcome === 'goal') {
+    if (this.mode === 'crossbar' && effectiveOutcome === 'woodwork') {
+      this.playerReaction = 'celebrate';
+      this.keeperReaction = 'disappointed';
+      this.crowdExcitement = 1.0;
+      this.banner = {
+        text: this.texts.crossbarHitBanner || 'CROSSBAR HIT! 🎯',
+        subtext: `${this.playerScore + 1} / 2`,
+        tone: 'gold',
+      };
+    } else if (this.mode === 'timed_targets' && this.hitTargetThisShot) {
+      this.playerReaction = 'celebrate';
+      this.keeperReaction = 'disappointed';
+      soundEngine.playGoal();
+      this.crowdExcitement = 0.95;
+      this.banner = {
+        text: this.texts.targetHitBanner || 'TARGET HIT! 🎯',
+        subtext: `${this.playerScore + 1} / 4`,
+        tone: 'gold',
+      };
+    } else if (this.hitWallThisShot) {
+      this.playerReaction = 'disappointed';
+      this.keeperReaction = 'celebrate';
+      this.banner = {
+        text: this.texts.savedBanner || 'BLOCKED!',
+        subtext: this.texts.wallBlockedBanner || 'Blocked by the Wall!',
+        tone: 'red',
+      };
+    } else if (effectiveOutcome === 'goal') {
       this.playerReaction = 'celebrate';
       this.keeperReaction = 'disappointed';
       if (isMyTeam && this.isPlayerKickTurn) {
@@ -2052,15 +2527,20 @@ export class PenaltyEngine {
         });
       }
 
+      const soloMode = !this.isTwoSidedShootout();
       this.banner = {
         text: this.texts.goalBanner || 'GOAL!',
-        subtext:
-          this.lang === 'ar'
-            ? `فريق ${shootingClubName} ${teamTag} سجل هدفاً!`
-            : `${shootingClubName} ${teamTag} scored a goal!`,
+        subtext: soloMode
+          ? this.texts.goalSub ||
+            (this.lang === 'ar'
+              ? 'هدف رائع في الشباك!'
+              : 'Clinical finish into the net!')
+          : this.lang === 'ar'
+          ? `فريق ${shootingClubName} ${teamTag} سجل هدفاً!`
+          : `${shootingClubName} ${teamTag} scored a goal!`,
         tone: bannerTone,
       };
-    } else if (outcome === 'saved') {
+    } else if (effectiveOutcome === 'saved') {
       this.playerReaction = 'disappointed';
       this.keeperReaction = 'celebrate';
       soundEngine.announceSave(this.lang);
@@ -2072,16 +2552,23 @@ export class PenaltyEngine {
         );
       }
 
+      const soloMode = !this.isTwoSidedShootout();
       this.crowdExcitement = 0.72;
       this.banner = {
         text: this.texts.savedBanner || 'SAVED!',
-        subtext:
-          this.lang === 'ar'
-            ? `تصدي رائع من حارس ${defendingClubName}!`
-            : `Brilliant save by ${defendingClubName} GK!`,
+        subtext: soloMode
+          ? isMyTeam
+            ? this.texts.aiSavedSub ||
+              (this.lang === 'ar' ? 'الحارس أنقذ الكرة!' : 'Keeper saved the shot!')
+            : this.texts.savedSub ||
+              (this.lang === 'ar' ? 'تصدي بطولي رائع!' : 'Brilliant diving save!')
+          : this.lang === 'ar'
+          ? `تصدي رائع من حارس ${defendingClubName}!`
+          : `Brilliant save by ${defendingClubName} GK!`,
         tone: isMyTeam ? 'red' : 'emerald',
       };
     } else {
+      const soloMode = !this.isTwoSidedShootout();
       this.playerReaction = 'disappointed';
       this.keeperReaction = 'celebrate';
       soundEngine.playMiss();
@@ -2090,34 +2577,84 @@ export class PenaltyEngine {
         text: this.hitWoodworkThisShot
           ? this.texts.woodworkBanner || 'CROSSBAR!'
           : this.texts.missedBanner || 'MISS!',
-        subtext:
-          this.lang === 'ar'
-            ? `فريق ${shootingClubName} ${teamTag} أهدر الركلة!`
-            : `${shootingClubName} ${teamTag} missed!`,
+        subtext: soloMode
+          ? this.hitWoodworkThisShot
+            ? this.texts.woodworkSub ||
+              (this.lang === 'ar' ? 'ارتطمت الكرة بالعارضة!' : 'Off the woodwork!')
+            : this.texts.missedSub ||
+              (this.lang === 'ar' ? 'خرجت الكرة عن المرمى!' : 'Off target!')
+          : this.lang === 'ar'
+          ? `فريق ${shootingClubName} ${teamTag} أهدر الركلة!`
+          : `${shootingClubName} ${teamTag} missed!`,
         tone: bannerTone,
       };
     }
 
-    if (this.mode === 'shootout') {
-      const idx = this.round - 1;
+    // Scoring updates per GameMode
+    const idx = this.round - 1;
+    if (this.isTwoSidedShootout()) {
       if (this.role === 'shoot') {
-        if (idx < 5) {
-          this.playerHistory[idx] = outcome === 'goal' ? 'goal' : 'miss';
+        if (idx < this.playerHistory.length) {
+          this.playerHistory[idx] = effectiveOutcome === 'goal' ? 'goal' : 'miss';
         }
-        if (outcome === 'goal') this.playerScore++;
+        if (effectiveOutcome === 'goal') this.playerScore++;
       } else {
-        if (idx < 5) {
-          this.aiHistory[idx] = outcome === 'goal' ? 'goal' : 'miss';
+        if (idx < this.aiHistory.length) {
+          this.aiHistory[idx] = effectiveOutcome === 'goal' ? 'goal' : 'miss';
         }
-        if (outcome === 'goal') this.aiScore++;
+        if (effectiveOutcome === 'goal') this.aiScore++;
       }
-    } else {
-      const success =
-        (this.role === 'shoot' && outcome === 'goal') ||
-        (this.role === 'save' && outcome !== 'goal');
-      if (success) {
+    } else if (this.mode === 'daily') {
+      if (effectiveOutcome === 'goal') {
+        this.playerScore = 1;
+        this.playerHistory[0] = 'goal';
         this.streakCount++;
       } else {
+        this.aiScore = 1;
+        this.playerHistory[0] = 'miss';
+        this.streakCount = 0;
+      }
+    } else if (this.mode === 'freekick') {
+      const scored = effectiveOutcome === 'goal';
+      if (idx < this.playerHistory.length) {
+        this.playerHistory[idx] = scored ? 'goal' : 'miss';
+      }
+      if (scored) {
+        this.playerScore++;
+        this.streakCount++;
+      } else {
+        this.aiScore++;
+        this.streakCount = 0;
+      }
+    } else if (this.mode === 'crossbar') {
+      const hitBar = effectiveOutcome === 'woodwork';
+      if (idx < this.playerHistory.length) {
+        this.playerHistory[idx] = hitBar ? 'goal' : 'miss';
+      }
+      if (hitBar) {
+        this.playerScore++;
+        this.streakCount++;
+      } else {
+        this.aiScore++;
+        this.streakCount = 0;
+      }
+    } else if (this.mode === 'timed_targets') {
+      if (this.hitTargetThisShot) {
+        this.playerScore++;
+        this.streakCount++;
+      } else {
+        this.streakCount = 0;
+      }
+    } else if (this.mode === 'keeper_duel') {
+      const saved = effectiveOutcome === 'saved';
+      if (idx < this.playerHistory.length) {
+        this.playerHistory[idx] = saved ? 'goal' : 'miss';
+      }
+      if (saved) {
+        this.playerScore++;
+        this.streakCount++;
+      } else {
+        this.aiScore++;
         this.streakCount = 0;
       }
     }
@@ -2125,7 +2662,7 @@ export class PenaltyEngine {
     const matchCheck = this.evaluateMatchEnd();
     if (this.onMatchRecordCallback) {
       const earned = this.onMatchRecordCallback(
-        outcome,
+        effectiveOutcome,
         this.role,
         matchCheck.ended,
         matchCheck.winner,
@@ -2143,14 +2680,64 @@ export class PenaltyEngine {
     ended: boolean;
     winner: 'player' | 'ai' | null;
   } {
-    if (this.mode !== 'shootout') return { ended: false, winner: null };
+    if (this.mode === 'daily') {
+      return {
+        ended: true,
+        winner: this.playerScore >= 1 ? 'player' : 'ai',
+      };
+    }
 
-    if (this.round <= 5) {
+    if (this.mode === 'freekick') {
+      if (this.playerScore >= 2) return { ended: true, winner: 'player' };
+      if (this.round >= this.totalRounds) {
+        return {
+          ended: true,
+          winner: this.playerScore >= 2 ? 'player' : 'ai',
+        };
+      }
+      return { ended: false, winner: null };
+    }
+
+    if (this.mode === 'crossbar') {
+      if (this.playerScore >= 2) return { ended: true, winner: 'player' };
+      if (this.round >= this.totalRounds) {
+        return {
+          ended: true,
+          winner: this.playerScore >= 2 ? 'player' : 'ai',
+        };
+      }
+      return { ended: false, winner: null };
+    }
+
+    if (this.mode === 'timed_targets') {
+      if (this.playerScore >= 4) return { ended: true, winner: 'player' };
+      if (this.challengeTimeLeft <= 0) {
+        return {
+          ended: true,
+          winner: this.playerScore >= 4 ? 'player' : 'ai',
+        };
+      }
+      return { ended: false, winner: null };
+    }
+
+    if (this.mode === 'keeper_duel') {
+      if (this.playerScore >= 3) return { ended: true, winner: 'player' };
+      if (this.round >= this.totalRounds) {
+        return {
+          ended: true,
+          winner: this.playerScore >= 3 ? 'player' : 'ai',
+        };
+      }
+      return { ended: false, winner: null };
+    }
+
+    // Two-sided Shootout / Cup / Clutch Blitz
+    const total = this.totalRounds;
+    if (this.round <= total) {
       const playerKicksTaken = this.round;
-      const aiKicksTaken =
-        this.role === 'shoot' ? this.round - 1 : this.round;
-      const playerRemaining = 5 - playerKicksTaken;
-      const aiRemaining = 5 - aiKicksTaken;
+      const aiKicksTaken = this.role === 'shoot' ? this.round - 1 : this.round;
+      const playerRemaining = total - playerKicksTaken;
+      const aiRemaining = total - aiKicksTaken;
 
       if (this.playerScore > this.aiScore + aiRemaining) {
         return { ended: true, winner: 'player' };
@@ -2158,7 +2745,7 @@ export class PenaltyEngine {
       if (this.aiScore > this.playerScore + playerRemaining) {
         return { ended: true, winner: 'ai' };
       }
-      if (this.round === 5 && this.role === 'save') {
+      if (this.round === total && this.role === 'save') {
         if (this.playerScore > this.aiScore) {
           return { ended: true, winner: 'player' };
         }
@@ -2212,7 +2799,8 @@ export class PenaltyEngine {
     this.matchWinner = winner;
     this.phase = 'match_over';
     if (winner === 'player') {
-      this.winBonusAwarded = WIN_MATCH_BONUS_COINS;
+      this.winBonusAwarded =
+        this.mode === 'daily' ? 10 : WIN_MATCH_BONUS_COINS;
       window.setTimeout(() => soundEngine.playCoin(), 240);
     }
     this.emitHud();
@@ -2228,10 +2816,14 @@ export class PenaltyEngine {
     this.phase = 'fading';
     this.fadeDir = 'out';
     this.pendingActionAfterFade = () => {
-      if (this.role === 'shoot') {
-        this.role = 'save';
+      if (this.isTwoSidedShootout()) {
+        if (this.role === 'shoot') {
+          this.role = 'save';
+        } else {
+          this.role = 'shoot';
+          this.round++;
+        }
       } else {
-        this.role = 'shoot';
         this.round++;
       }
       this.resetTurnEntities();
@@ -2243,11 +2835,16 @@ export class PenaltyEngine {
   public getHudState(): MatchHudState {
     const fitness = Math.round(this.playerProfile.fitness);
     const readinessState: 'peak' | 'tired' | 'exhausted' =
-      fitness < 35 ? 'exhausted' : fitness < 60 ? 'tired' : 'peak';
+      fitness < 35 || this.playerProfile.injuryStatus === 'injured'
+        ? 'exhausted'
+        : fitness < 60 || this.playerProfile.injuryStatus === 'minor_strain'
+        ? 'tired'
+        : 'peak';
     return {
       mode: this.mode,
       role: this.role,
       round: this.round,
+      totalRounds: this.totalRounds,
       playerScore: this.playerScore,
       aiScore: this.aiScore,
       playerHistory: [...this.playerHistory],
@@ -2280,12 +2877,16 @@ export class PenaltyEngine {
       playerOverall: getEffectiveOverall(this.playerProfile),
       fitness,
       readinessState,
+      injuryStatus: this.playerProfile.injuryStatus ?? 'healthy',
       opponentRating: this.opponentClub.rating,
       keeperName: this.keeperName,
       playerReaction: this.playerReaction,
       keeperReaction: this.keeperReaction,
       strikerLabelPos: this.strikerLabelPos,
       keeperLabelPos: this.keeperLabelPos,
+      challengeTimeLeft: Math.ceil(this.challengeTimeLeft),
+      freeKickLevel: this.freeKickLevel,
+      freeKickHasWall: this.freeKickHasWall,
     };
   }
 

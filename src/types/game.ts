@@ -1,6 +1,16 @@
 export type Language = 'ar' | 'en';
 export type Difficulty = 'easy' | 'pro' | 'hard';
-export type GameMode = 'shootout' | 'streak';
+export type GameMode =
+  | 'shootout'
+  | 'cup'
+  | 'super_cup'
+  | 'league_cup'
+  | 'daily'
+  | 'freekick'
+  | 'crossbar'
+  | 'timed_targets'
+  | 'keeper_duel'
+  | 'clutch_match';
 export type TurnRole = 'shoot' | 'save';
 
 export type ScreenView = 'splash' | 'menu' | 'locker' | 'playing';
@@ -12,11 +22,23 @@ export type DiveDirection =
   | 'right-low'
   | 'right-high';
 
-export type ShotOutcome =
-  | 'goal'
-  | 'saved'
-  | 'missed'
-  | 'woodwork';
+export type ShotOutcome = 'goal' | 'saved' | 'missed' | 'woodwork';
+
+export type InjuryStatus = 'healthy' | 'minor_strain' | 'injured';
+
+export type CupRound = 'qf' | 'sf' | 'final' | 'won' | 'eliminated';
+
+export interface FreeKickChallengeConfig {
+  level: number;
+  distanceZ: number;
+  offsetX: number;
+  hasWall: boolean;
+  kicksTotal: number;
+}
+
+export interface ChallengeLaunchConfig {
+  freeKick?: FreeKickChallengeConfig;
+}
 
 export interface ClubStar {
   nameAr: string;
@@ -74,6 +96,58 @@ export interface AchievementDef {
   reward: number;
 }
 
+export interface MissionDef {
+  id: string;
+  scope: 'weekly' | 'seasonal';
+  titleAr: string;
+  titleEn: string;
+  descAr: string;
+  descEn: string;
+  target: number;
+  reward: number;
+  metric:
+    | 'weekly_goals'
+    | 'weekly_saves'
+    | 'weekly_wins'
+    | 'weekly_challenges'
+    | 'season_goals'
+    | 'season_saves'
+    | 'season_wins'
+    | 'season_cup';
+}
+
+export interface TrophyRecord {
+  id: string;
+  titleAr: string;
+  titleEn: string;
+  season: number;
+  clubId: string;
+  type: 'league' | 'cup' | 'super_cup' | 'league_cup' | 'golden_boot' | 'golden_glove' | 'challenge';
+  earnedAt: number;
+}
+
+export interface DailyAttemptRecord {
+  date: string; // YYYY-MM-DD
+  scored: boolean;
+  coinsAwarded: number;
+  attemptedAt?: number;
+}
+
+export interface WeeklyStats {
+  goals: number;
+  saves: number;
+  wins: number;
+  challengesWon: number;
+}
+
+export interface ChallengeStats {
+  crossbarHits: number;
+  targetHits: number;
+  keeperDuelWins: number;
+  freeKickWins: number;
+  cupTitles: number;
+}
+
 export interface ClubStandingRow {
   clubId: string;
   played: number;
@@ -101,10 +175,15 @@ export interface SeasonRewardRecord {
   bestSaveBonus: number;
   seasonGoals: number;
   seasonSaves: number;
+  divisionBefore?: 1 | 2;
+  divisionAfter?: 1 | 2;
+  promoted?: boolean;
+  relegated?: boolean;
 }
 
 export interface LeagueSeasonState {
   seasonNumber: number;
+  division: 1 | 2;
   matchesPlayed: number;
   seasonLength: number;
   schedule: [string, string][][];
@@ -112,8 +191,15 @@ export interface LeagueSeasonState {
   pendingSeasonReward: SeasonRewardRecord | null;
   seasonGoals: number;
   seasonSaves: number;
+  seasonWins: number;
   bestSaveScore: number;
   transferOffers: TransferOffer[];
+  cupRound: CupRound;
+  cupOpponentId: string;
+  superCupStatus?: 'available' | 'won' | 'lost';
+  superCupOpponentId?: string;
+  leagueCupRound?: CupRound;
+  leagueCupOpponentId?: string;
 }
 
 export interface PlayerProfile {
@@ -121,6 +207,8 @@ export interface PlayerProfile {
   shotPowerLevel: number; // Upgraded with coins (40..99)
   staminaLevel: number; // Upgraded with coins (40..99)
   fitness: number; // Current match stamina/readiness (0..100)
+  injuryStatus: InjuryStatus;
+  injuryMatchesRemaining: number;
 }
 
 export interface TakerLineupEntry {
@@ -154,6 +242,14 @@ export interface SaveData {
   selectedBallId: string;
   unlockedAchievements: string[];
   claimedAchievements: string[];
+  weeklyPeriodKey: string;
+  weeklyStats: WeeklyStats;
+  claimedWeeklyMissions: string[];
+  claimedSeasonalMissions: string[];
+  dailyAttempt: DailyAttemptRecord | null;
+  freeKickLevel: number;
+  challengeStats: ChallengeStats;
+  trophies: TrophyRecord[];
   league: LeagueSeasonState;
   playerProfile: PlayerProfile;
   registeredPlayerName: string;
@@ -176,10 +272,18 @@ export interface KickHistoryItem {
 
 export type PlayerReaction = 'none' | 'celebrate' | 'disappointed';
 
+export interface TargetSpot {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+}
+
 export interface MatchHudState {
   mode: GameMode;
   role: TurnRole;
   round: number;
+  totalRounds: number;
   playerScore: number;
   aiScore: number;
   playerHistory: ('goal' | 'miss' | 'pending')[];
@@ -223,10 +327,14 @@ export interface MatchHudState {
   playerOverall: number;
   fitness: number;
   readinessState?: 'peak' | 'tired' | 'exhausted';
+  injuryStatus: InjuryStatus;
   opponentRating: number;
   keeperName: string;
   playerReaction: PlayerReaction;
   keeperReaction: PlayerReaction;
   strikerLabelPos: { x: number; y: number } | null;
   keeperLabelPos: { x: number; y: number } | null;
+  challengeTimeLeft: number;
+  freeKickLevel: number;
+  freeKickHasWall: boolean;
 }

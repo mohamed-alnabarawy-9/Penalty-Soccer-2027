@@ -8,10 +8,13 @@ import {
 } from '../data/customization';
 import {
   ClubStandingRow,
+  CupRound,
   LeagueSeasonState,
+  MissionDef,
   PlayerProfile,
   SaveData,
   TransferOffer,
+  TrophyRecord,
 } from '../types/game';
 import {
   computeSaveSignature,
@@ -24,6 +27,24 @@ import {
 } from './anticheat';
 
 const STORAGE_KEY = 'penalty_soccer_2627_save_v1';
+
+export function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getCurrentWeekKey(): string {
+  const now = new Date();
+  const startOfYear = new Date(now.getFullYear(), 0, 1);
+  const diffDays = Math.floor(
+    (now.getTime() - startOfYear.getTime()) / 86400000
+  );
+  const weekNum = Math.ceil((diffDays + startOfYear.getDay() + 1) / 7);
+  return `${now.getFullYear()}-W${String(weekNum).padStart(2, '0')}`;
+}
 
 export function createInitialStandings(): ClubStandingRow[] {
   return EGYPTIAN_CLUBS.map((club) => ({
@@ -73,9 +94,38 @@ export function generateRoundRobinSchedule(): [string, string][][] {
   return rounds;
 }
 
-export function createInitialLeagueState(seasonNumber = 1): LeagueSeasonState {
+export function pickCupOpponent(
+  playerClubId: string,
+  round: CupRound,
+  excludeClubId?: string
+): string {
+  const pool = EGYPTIAN_CLUBS.filter(
+    (c) => c.id !== playerClubId && c.id !== excludeClubId
+  );
+  if (pool.length === 0) return EGYPTIAN_CLUBS[0].id;
+  const sorted = [...pool].sort((a, b) => b.rating - a.rating);
+  if (round === 'final') {
+    const top = sorted.slice(0, 4);
+    return top[Math.floor(Math.random() * top.length)].id;
+  }
+  if (round === 'sf') {
+    const mid = sorted.slice(0, 8);
+    return mid[Math.floor(Math.random() * mid.length)].id;
+  }
+  return pool[Math.floor(Math.random() * pool.length)].id;
+}
+
+export function createInitialLeagueState(
+  seasonNumber = 1,
+  division: 1 | 2 = 1,
+  playerClubId = ''
+): LeagueSeasonState {
+  const cupOpponentId = pickCupOpponent(playerClubId, 'qf');
+  const superCupOpponentId = pickCupOpponent(playerClubId, 'final', cupOpponentId);
+  const leagueCupOpponentId = pickCupOpponent(playerClubId, 'qf', superCupOpponentId);
   return {
     seasonNumber,
+    division,
     matchesPlayed: 0,
     seasonLength: SEASON_LENGTH,
     schedule: generateRoundRobinSchedule(),
@@ -83,8 +133,15 @@ export function createInitialLeagueState(seasonNumber = 1): LeagueSeasonState {
     pendingSeasonReward: null,
     seasonGoals: 0,
     seasonSaves: 0,
+    seasonWins: 0,
     bestSaveScore: 0,
     transferOffers: [],
+    cupRound: 'qf',
+    cupOpponentId,
+    superCupStatus: 'available',
+    superCupOpponentId,
+    leagueCupRound: 'qf',
+    leagueCupOpponentId,
   };
 }
 
@@ -162,6 +219,116 @@ function generateTransferOffers(
   }));
 }
 
+export function advanceCupMatch(
+  league: LeagueSeasonState,
+  playerWon: boolean,
+  playerClubId: string
+): { nextLeague: LeagueSeasonState; wonCupTitle: boolean } {
+  if (league.cupRound === 'won' || league.cupRound === 'eliminated') {
+    return { nextLeague: league, wonCupTitle: false };
+  }
+  if (!playerWon) {
+    return {
+      nextLeague: {
+        ...league,
+        cupRound: 'eliminated',
+      },
+      wonCupTitle: false,
+    };
+  }
+  if (league.cupRound === 'qf') {
+    return {
+      nextLeague: {
+        ...league,
+        cupRound: 'sf',
+        cupOpponentId: pickCupOpponent(playerClubId, 'sf', league.cupOpponentId),
+      },
+      wonCupTitle: false,
+    };
+  }
+  if (league.cupRound === 'sf') {
+    return {
+      nextLeague: {
+        ...league,
+        cupRound: 'final',
+        cupOpponentId: pickCupOpponent(playerClubId, 'final', league.cupOpponentId),
+      },
+      wonCupTitle: false,
+    };
+  }
+  // Won Final!
+  return {
+    nextLeague: {
+      ...league,
+      cupRound: 'won',
+    },
+    wonCupTitle: true,
+  };
+}
+
+export function advanceSuperCupMatch(
+  league: LeagueSeasonState,
+  playerWon: boolean
+): { nextLeague: LeagueSeasonState; wonSuperCupTitle: boolean } {
+  if (league.superCupStatus === 'won' || league.superCupStatus === 'lost') {
+    return { nextLeague: league, wonSuperCupTitle: false };
+  }
+  return {
+    nextLeague: {
+      ...league,
+      superCupStatus: playerWon ? 'won' : 'lost',
+    },
+    wonSuperCupTitle: playerWon,
+  };
+}
+
+export function advanceLeagueCupMatch(
+  league: LeagueSeasonState,
+  playerWon: boolean,
+  playerClubId: string
+): { nextLeague: LeagueSeasonState; wonLeagueCupTitle: boolean } {
+  const currentRound = league.leagueCupRound ?? 'qf';
+  if (currentRound === 'won' || currentRound === 'eliminated') {
+    return { nextLeague: league, wonLeagueCupTitle: false };
+  }
+  if (!playerWon) {
+    return {
+      nextLeague: {
+        ...league,
+        leagueCupRound: 'eliminated',
+      },
+      wonLeagueCupTitle: false,
+    };
+  }
+  if (currentRound === 'qf') {
+    return {
+      nextLeague: {
+        ...league,
+        leagueCupRound: 'sf',
+        leagueCupOpponentId: pickCupOpponent(playerClubId, 'sf', league.leagueCupOpponentId),
+      },
+      wonLeagueCupTitle: false,
+    };
+  }
+  if (currentRound === 'sf') {
+    return {
+      nextLeague: {
+        ...league,
+        leagueCupRound: 'final',
+        leagueCupOpponentId: pickCupOpponent(playerClubId, 'final', league.leagueCupOpponentId),
+      },
+      wonLeagueCupTitle: false,
+    };
+  }
+  return {
+    nextLeague: {
+      ...league,
+      leagueCupRound: 'won',
+    },
+    wonLeagueCupTitle: true,
+  };
+}
+
 export function advanceLeagueMatchday(
   league: LeagueSeasonState,
   playerClubId: string,
@@ -173,10 +340,18 @@ export function advanceLeagueMatchday(
   matchGoalsByPlayer: number,
   matchSavesByPlayer: number,
   matchBestSaveScore: number
-): { nextLeague: LeagueSeasonState; seasonBonusCoins: number } {
+): {
+  nextLeague: LeagueSeasonState;
+  seasonBonusCoins: number;
+  earnedTrophies: TrophyRecord[];
+} {
   const baseLeague =
     league.matchesPlayed >= league.seasonLength
-      ? createInitialLeagueState(league.seasonNumber + 1)
+      ? createInitialLeagueState(
+          league.seasonNumber + 1,
+          league.pendingSeasonReward?.divisionAfter ?? league.division ?? 1,
+          playerClubId
+        )
       : league;
 
   const clubMap = new Map(EGYPTIAN_CLUBS.map((c) => [c.id, c]));
@@ -268,11 +443,14 @@ export function advanceLeagueMatchday(
   const nextMatchesPlayed = baseLeague.matchesPlayed + 1;
   const seasonGoals = (baseLeague.seasonGoals ?? 0) + matchGoalsByPlayer;
   const seasonSaves = (baseLeague.seasonSaves ?? 0) + matchSavesByPlayer;
+  const seasonWins = (baseLeague.seasonWins ?? 0) + (playerWon ? 1 : 0);
   const bestSaveScore = Math.max(baseLeague.bestSaveScore ?? 0, matchBestSaveScore);
 
   let pendingSeasonReward = baseLeague.pendingSeasonReward;
   let transferOffers = baseLeague.transferOffers ?? [];
   let seasonBonusCoins = 0;
+  const earnedTrophies: TrophyRecord[] = [];
+  const divisionBefore: 1 | 2 = baseLeague.division === 2 ? 2 : 1;
 
   if (nextMatchesPlayed >= baseLeague.seasonLength) {
     const idx = sorted.findIndex((r) => r.clubId === playerClubId);
@@ -282,6 +460,10 @@ export function advanceLeagueMatchday(
     const goldenBootBonus = goldenBootWinner ? 150 : 0;
     const bestSaveWinner = bestSaveScore >= 72 || seasonSaves >= 10;
     const bestSaveBonus = bestSaveWinner ? 120 : 0;
+
+    const promoted = divisionBefore === 2 && rank <= 2;
+    const relegated = divisionBefore === 1 && rank >= 16;
+    const divisionAfter: 1 | 2 = promoted ? 1 : relegated ? 2 : divisionBefore;
 
     seasonBonusCoins = rankBonus + goldenBootBonus + bestSaveBonus;
     transferOffers = generateTransferOffers(
@@ -301,7 +483,52 @@ export function advanceLeagueMatchday(
       bestSaveBonus,
       seasonGoals,
       seasonSaves,
+      divisionBefore,
+      divisionAfter,
+      promoted,
+      relegated,
     };
+
+    const nowTs = Date.now();
+    if (rank === 1) {
+      earnedTrophies.push({
+        id: `league-s${baseLeague.seasonNumber}-${divisionBefore}`,
+        titleAr:
+          divisionBefore === 1
+            ? `درع الدوري الممتاز (الموسم ${baseLeague.seasonNumber})`
+            : `كأس الصعود للدرجة الأولى (الموسم ${baseLeague.seasonNumber})`,
+        titleEn:
+          divisionBefore === 1
+            ? `Premier League Trophy (Season ${baseLeague.seasonNumber})`
+            : `Division 2 Champions (Season ${baseLeague.seasonNumber})`,
+        season: baseLeague.seasonNumber,
+        clubId: playerClubId,
+        type: 'league',
+        earnedAt: nowTs,
+      });
+    }
+    if (goldenBootWinner) {
+      earnedTrophies.push({
+        id: `boot-s${baseLeague.seasonNumber}`,
+        titleAr: `الحذاء الذهبي - هداف الموسم ${baseLeague.seasonNumber}`,
+        titleEn: `Golden Boot Winner (Season ${baseLeague.seasonNumber})`,
+        season: baseLeague.seasonNumber,
+        clubId: playerClubId,
+        type: 'golden_boot',
+        earnedAt: nowTs,
+      });
+    }
+    if (bestSaveWinner) {
+      earnedTrophies.push({
+        id: `glove-s${baseLeague.seasonNumber}`,
+        titleAr: `القفاز الذهبي - أفضل تصدٍ الموسم ${baseLeague.seasonNumber}`,
+        titleEn: `Golden Glove Award (Season ${baseLeague.seasonNumber})`,
+        season: baseLeague.seasonNumber,
+        clubId: playerClubId,
+        type: 'golden_glove',
+        earnedAt: nowTs,
+      });
+    }
   }
 
   return {
@@ -312,10 +539,12 @@ export function advanceLeagueMatchday(
       pendingSeasonReward,
       seasonGoals,
       seasonSaves,
+      seasonWins,
       bestSaveScore,
       transferOffers,
     },
     seasonBonusCoins,
+    earnedTrophies,
   };
 }
 
@@ -324,6 +553,8 @@ export const DEFAULT_PROFILE: PlayerProfile = {
   shotPowerLevel: 40,
   staminaLevel: 40,
   fitness: 100,
+  injuryStatus: 'healthy',
+  injuryMatchesRemaining: 0,
 };
 
 export const DEFAULT_SAVE: SaveData = {
@@ -341,7 +572,26 @@ export const DEFAULT_SAVE: SaveData = {
   selectedBallId: 'classic-star',
   unlockedAchievements: [],
   claimedAchievements: [],
-  league: createInitialLeagueState(1),
+  weeklyPeriodKey: getCurrentWeekKey(),
+  weeklyStats: {
+    goals: 0,
+    saves: 0,
+    wins: 0,
+    challengesWon: 0,
+  },
+  claimedWeeklyMissions: [],
+  claimedSeasonalMissions: [],
+  dailyAttempt: null,
+  freeKickLevel: 1,
+  challengeStats: {
+    crossbarHits: 0,
+    targetHits: 0,
+    keeperDuelWins: 0,
+    freeKickWins: 0,
+    cupTitles: 0,
+  },
+  trophies: [],
+  league: createInitialLeagueState(1, 1),
   playerProfile: { ...DEFAULT_PROFILE },
   registeredPlayerName: 'النبراوي',
   lastRatingDelta: 0,
@@ -365,6 +615,72 @@ export interface TransferNewsItem {
   primary: string;
 }
 
+export interface EndOfSeasonNewsItem {
+  id: string;
+  tagAr: string;
+  tagEn: string;
+  headlineAr: string;
+  headlineEn: string;
+  accentColor: string;
+}
+
+export function isContractLocked(data: SaveData): boolean {
+  if (!data.selectedClubId) return false;
+  if (data.league.matchesPlayed >= data.league.seasonLength) return false;
+  if ((data.league.transferOffers?.length ?? 0) > 0) return false;
+  return true;
+}
+
+export const DAILY_ATTEMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+export function getDailyAttemptRemainingMs(data: SaveData, now = Date.now()): number {
+  const rec = data.dailyAttempt;
+  if (!rec) return 0;
+  if (typeof rec.attemptedAt === 'number' && Number.isFinite(rec.attemptedAt)) {
+    return Math.max(0, rec.attemptedAt + DAILY_ATTEMPT_COOLDOWN_MS - now);
+  }
+  // Legacy fallback (saves created before attemptedAt): active until local midnight
+  if (rec.date === getTodayDateKey()) {
+    const end = new Date(now);
+    end.setHours(24, 0, 0, 0);
+    return Math.max(0, end.getTime() - now);
+  }
+  return 0;
+}
+
+export function isDailyAttemptUsedToday(data: SaveData, now = Date.now()): boolean {
+  return getDailyAttemptRemainingMs(data, now) > 0;
+}
+
+export function formatRemaining24h(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function recordDailyAttempt(data: SaveData, scored: boolean): SaveData {
+  const now = Date.now();
+  if (isDailyAttemptUsedToday(data, now)) {
+    return data;
+  }
+  const today = getTodayDateKey();
+  const coinsAwarded = scored ? 10 : 0;
+  const next: SaveData = {
+    ...data,
+    coins: data.coins + coinsAwarded,
+    dailyAttempt: {
+      date: today,
+      scored,
+      coinsAwarded,
+      attemptedAt: now,
+    },
+  };
+  writeSaveData(next);
+  return next;
+}
+
 /**
  * Generates pre-transfer scouting news starting 5 rounds before the transfer window opens!
  */
@@ -385,7 +701,11 @@ export function getPreTransferNews(data: SaveData): {
   const currentId = data.selectedClubId;
 
   const interested = EGYPTIAN_CLUBS.filter((c) => c.id !== currentId)
-    .sort((a, b) => Math.abs(a.rating - Math.max(66, ovr + 6)) - Math.abs(b.rating - Math.max(66, ovr + 6)))
+    .sort(
+      (a, b) =>
+        Math.abs(a.rating - Math.max(66, ovr + 6)) -
+        Math.abs(b.rating - Math.max(66, ovr + 6))
+    )
     .slice(0, 4);
 
   const items: TransferNewsItem[] = interested.map((club) => ({
@@ -401,14 +721,130 @@ export function getPreTransferNews(data: SaveData): {
   return { roundsRemaining, items };
 }
 
+/**
+ * Generates dynamic End-of-Season News headlines visible at the bottom of MainMenu all season.
+ */
+export function getEndOfSeasonNews(data: SaveData): EndOfSeasonNewsItem[] {
+  const items: EndOfSeasonNewsItem[] = [];
+  const roundsLeft = Math.max(
+    0,
+    data.league.seasonLength - data.league.matchesPlayed
+  );
+  const sorted = sortStandings(data.league.standings);
+  const leader = EGYPTIAN_CLUBS.find((c) => c.id === sorted[0]?.clubId);
+  const activeClub = EGYPTIAN_CLUBS.find((c) => c.id === data.selectedClubId);
+  const rank = activeClub
+    ? sorted.findIndex((r) => r.clubId === activeClub.id) + 1
+    : 0;
+
+  if (data.league.pendingSeasonReward) {
+    const rw = data.league.pendingSeasonReward;
+    items.push({
+      id: 'season-summary',
+      tagAr: 'تقرير نهاية الموسم',
+      tagEn: 'Season Finale',
+      headlineAr:
+        rw.promoted
+          ? `إنجاز تاريخي! ${activeClub?.shortAr || 'فريقك'} يصعد للدرجة الأولى بعد المركز #${rw.rank} (+${rw.coins} عملة)`
+          : rw.relegated
+          ? `هبوط للدرجة الثانية بعد المركز #${rw.rank} · افتح سوق الانتقالات لعروض جديدة!`
+          : `انتهى الموسم #${rw.seasonNumber} في المركز #${rw.rank} بإجمالي جوائز +${rw.coins} عملة وعروض انتقال مفتوحة!`,
+      headlineEn:
+        rw.promoted
+          ? `Promoted to Division 1 after finishing #${rw.rank} (+${rw.coins} Coins)!`
+          : rw.relegated
+          ? `Relegated to Division 2 (#${rw.rank}) · Check Transfer Market offers!`
+          : `Season #${rw.seasonNumber} ended at #${rw.rank} (+${rw.coins} Coins) — Transfer Window Open!`,
+      accentColor: '#facc15',
+    });
+  } else {
+    items.push({
+      id: 'title-race',
+      tagAr: `الدرجة ${data.league.division === 2 ? 'الثانية' : 'الأولى'}`,
+      tagEn: data.league.division === 2 ? 'Div 2' : 'Div 1',
+      headlineAr:
+        roundsLeft === 0
+          ? `حُسمت جولات الدوري — تفقد منصة التتويج والترتيب النهائي!`
+          : `${leader?.nameAr || 'الأهلي'} يتصدر الجدول · باقي ${roundsLeft} جولة على نهاية الموسم وفتح الانتقالات${
+              activeClub ? ` (مركزك #${rank})` : ''
+            }`,
+      headlineEn:
+        roundsLeft === 0
+          ? `League rounds completed — check Trophy Podium & Final Table!`
+          : `${leader?.nameEn || 'Al Ahly'} leads table · ${roundsLeft} rounds left before Season End & Transfer Window${
+              activeClub ? ` (You: #${rank})` : ''
+            }`,
+      accentColor: '#38bdf8',
+    });
+  }
+
+  // Cup status headline
+  const cupRound = data.league.cupRound ?? 'qf';
+  const cupOpp = EGYPTIAN_CLUBS.find((c) => c.id === data.league.cupOpponentId);
+  items.push({
+    id: 'cup-news',
+    tagAr: 'كأس مصر',
+    tagEn: 'Egypt Cup',
+    headlineAr:
+      cupRound === 'won'
+        ? `تُوّج ${activeClub?.shortAr || 'فريقك'} ببطولة كأس مصر لهذا الموسم 🏆`
+        : cupRound === 'eliminated'
+        ? `ودّع ${activeClub?.shortAr || 'فريقك'} كأس مصر — تركيز كامل على الدوري والتحديات`
+        : `كأس مصر (${
+            cupRound === 'qf' ? 'ربع النهائي' : cupRound === 'sf' ? 'نصف النهائي' : 'النهائي'
+          }): مواجهة منتظرة ضد ${cupOpp?.nameAr || 'المنافس'}!`,
+    headlineEn:
+      cupRound === 'won'
+        ? `${activeClub?.shortEn || 'Your Club'} won the Egypt Cup this season 🏆`
+        : cupRound === 'eliminated'
+        ? `Knocked out of Egypt Cup — full focus on League & Training`
+        : `Egypt Cup ${cupRound.toUpperCase()}: Knockout clash vs ${cupOpp?.nameEn || 'Rival'}!`,
+    accentColor: '#f59e0b',
+  });
+
+  // Transfer rumors or contract status
+  const preTransfer = getPreTransferNews(data);
+  if (preTransfer.items.length > 0) {
+    const first = preTransfer.items[0];
+    items.push({
+      id: 'rumor-news',
+      tagAr: 'انتقالات',
+      tagEn: 'Transfers',
+      headlineAr: `${first.headlineAr} (باقي ${preTransfer.roundsRemaining} جولات)`,
+      headlineEn: `${first.headlineEn} (${preTransfer.roundsRemaining} rounds left)`,
+      accentColor: '#10b981',
+    });
+  } else if (data.selectedClubId) {
+    items.push({
+      id: 'contract-news',
+      tagAr: 'العقود والإصابات',
+      tagEn: 'Contracts & Medical',
+      headlineAr:
+        data.playerProfile.injuryStatus !== 'healthy'
+          ? `تنبيه طبي: إصابة تؤثر على طاقتك — ادخل قسم فريقي للعلاج الفوري!`
+          : `عقدك مستمر مع ${activeClub?.shortAr || 'النادي'} · ركز على التطوير وحصد بطولات الموسم`,
+      headlineEn:
+        data.playerProfile.injuryStatus !== 'healthy'
+          ? `Medical Alert: Injury lowering your OVR — visit My Team Clinic!`
+          : `Locked in contract with ${activeClub?.shortEn || 'Club'} until end-of-season transfer window`,
+      accentColor:
+        data.playerProfile.injuryStatus !== 'healthy' ? '#ef4444' : '#a855f7',
+    });
+  }
+
+  return items;
+}
+
 export function loadSaveData(): SaveData {
   const existingBan = readSyncBanRecord();
+  const currentWeek = getCurrentWeekKey();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
       const fresh: SaveData = {
         ...DEFAULT_SAVE,
-        league: createInitialLeagueState(1),
+        weeklyPeriodKey: currentWeek,
+        league: createInitialLeagueState(1, 1),
         banRecord: existingBan,
       };
       fresh._integritySig = computeSaveSignature(fresh);
@@ -442,33 +878,66 @@ export function loadSaveData(): SaveData {
         typeof parsed.playerProfile?.fitness === 'number'
           ? parsed.playerProfile.fitness
           : DEFAULT_PROFILE.fitness,
+      injuryStatus:
+        parsed.playerProfile?.injuryStatus === 'injured' ||
+        parsed.playerProfile?.injuryStatus === 'minor_strain'
+          ? parsed.playerProfile.injuryStatus
+          : 'healthy',
+      injuryMatchesRemaining:
+        typeof parsed.playerProfile?.injuryMatchesRemaining === 'number'
+          ? Math.max(0, parsed.playerProfile.injuryMatchesRemaining)
+          : 0,
     };
 
-    const leagueData = validLeague
+    const selectedClubId =
+      typeof parsed.selectedClubId === 'string'
+        ? parsed.selectedClubId
+        : DEFAULT_SAVE.selectedClubId;
+
+    const leagueData: LeagueSeasonState = validLeague
       ? {
           ...parsed.league!,
+          division: parsed.league!.division === 2 ? 2 : 1,
           seasonGoals: parsed.league!.seasonGoals ?? 0,
           seasonSaves: parsed.league!.seasonSaves ?? 0,
+          seasonWins: parsed.league!.seasonWins ?? 0,
           bestSaveScore: parsed.league!.bestSaveScore ?? 0,
           transferOffers: Array.isArray(parsed.league!.transferOffers)
             ? parsed.league!.transferOffers
             : [],
+          cupRound: parsed.league!.cupRound ?? 'qf',
+          cupOpponentId:
+            typeof parsed.league!.cupOpponentId === 'string' &&
+            parsed.league!.cupOpponentId.length > 0
+              ? parsed.league!.cupOpponentId
+              : pickCupOpponent(selectedClubId, parsed.league!.cupRound ?? 'qf'),
+          superCupStatus: parsed.league!.superCupStatus ?? 'available',
+          superCupOpponentId:
+            typeof parsed.league!.superCupOpponentId === 'string' &&
+            parsed.league!.superCupOpponentId.length > 0
+              ? parsed.league!.superCupOpponentId
+              : pickCupOpponent(selectedClubId, 'final'),
+          leagueCupRound: parsed.league!.leagueCupRound ?? 'qf',
+          leagueCupOpponentId:
+            typeof parsed.league!.leagueCupOpponentId === 'string' &&
+            parsed.league!.leagueCupOpponentId.length > 0
+              ? parsed.league!.leagueCupOpponentId
+              : pickCupOpponent(selectedClubId, parsed.league!.leagueCupRound ?? 'qf'),
         }
-      : createInitialLeagueState(1);
+      : createInitialLeagueState(1, 1, selectedClubId);
 
     const unlockedSet = new Set([
       ...STARTER_CLUB_IDS,
       ...(Array.isArray(parsed.unlockedClubs) ? parsed.unlockedClubs : []),
     ]);
 
+    const sameWeek = parsed.weeklyPeriodKey === currentWeek;
+
     const merged: SaveData = {
       ...DEFAULT_SAVE,
       ...parsed,
       unlockedClubs: Array.from(unlockedSet),
-      selectedClubId:
-        typeof parsed.selectedClubId === 'string'
-          ? parsed.selectedClubId
-          : DEFAULT_SAVE.selectedClubId,
+      selectedClubId,
       unlockedKits: Array.isArray(parsed.unlockedKits)
         ? parsed.unlockedKits
         : DEFAULT_SAVE.unlockedKits,
@@ -483,6 +952,40 @@ export function loadSaveData(): SaveData {
         : Array.isArray(parsed.unlockedAchievements)
         ? parsed.unlockedAchievements
         : DEFAULT_SAVE.claimedAchievements,
+      weeklyPeriodKey: currentWeek,
+      weeklyStats: sameWeek && parsed.weeklyStats
+        ? {
+            goals: parsed.weeklyStats.goals ?? 0,
+            saves: parsed.weeklyStats.saves ?? 0,
+            wins: parsed.weeklyStats.wins ?? 0,
+            challengesWon: parsed.weeklyStats.challengesWon ?? 0,
+          }
+        : { ...DEFAULT_SAVE.weeklyStats },
+      claimedWeeklyMissions:
+        sameWeek && Array.isArray(parsed.claimedWeeklyMissions)
+          ? parsed.claimedWeeklyMissions
+          : [],
+      claimedSeasonalMissions: Array.isArray(parsed.claimedSeasonalMissions)
+        ? parsed.claimedSeasonalMissions
+        : [],
+      dailyAttempt:
+        parsed.dailyAttempt && typeof parsed.dailyAttempt.date === 'string'
+          ? parsed.dailyAttempt
+          : null,
+      freeKickLevel:
+        typeof parsed.freeKickLevel === 'number'
+          ? Math.max(1, Math.min(6, parsed.freeKickLevel))
+          : 1,
+      challengeStats: parsed.challengeStats
+        ? {
+            crossbarHits: parsed.challengeStats.crossbarHits ?? 0,
+            targetHits: parsed.challengeStats.targetHits ?? 0,
+            keeperDuelWins: parsed.challengeStats.keeperDuelWins ?? 0,
+            freeKickWins: parsed.challengeStats.freeKickWins ?? 0,
+            cupTitles: parsed.challengeStats.cupTitles ?? 0,
+          }
+        : { ...DEFAULT_SAVE.challengeStats },
+      trophies: Array.isArray(parsed.trophies) ? parsed.trophies : [],
       playerProfile: mergedProfile,
       registeredPlayerName:
         typeof parsed.registeredPlayerName === 'string' &&
@@ -540,7 +1043,8 @@ export function loadSaveData(): SaveData {
   } catch {
     const fallback: SaveData = {
       ...DEFAULT_SAVE,
-      league: createInitialLeagueState(1),
+      weeklyPeriodKey: currentWeek,
+      league: createInitialLeagueState(1, 1),
       banRecord: existingBan,
     };
     fallback._integritySig = computeSaveSignature(fallback);
@@ -639,9 +1143,95 @@ export function getAchievementProgress(
   }
 }
 
+export function getMissionProgress(
+  data: SaveData,
+  mission: MissionDef
+): { current: number; target: number } {
+  const w = data.weeklyStats || { goals: 0, saves: 0, wins: 0, challengesWon: 0 };
+  switch (mission.metric) {
+    case 'weekly_goals':
+      return { current: w.goals, target: mission.target };
+    case 'weekly_saves':
+      return { current: w.saves, target: mission.target };
+    case 'weekly_wins':
+      return { current: w.wins, target: mission.target };
+    case 'weekly_challenges':
+      return { current: w.challengesWon, target: mission.target };
+    case 'season_goals':
+      return { current: data.league.seasonGoals ?? 0, target: mission.target };
+    case 'season_saves':
+      return { current: data.league.seasonSaves ?? 0, target: mission.target };
+    case 'season_wins':
+      return { current: data.league.seasonWins ?? 0, target: mission.target };
+    case 'season_cup':
+      return {
+        current: data.league.cupRound === 'won' ? 1 : 0,
+        target: mission.target,
+      };
+    default:
+      return { current: 0, target: mission.target };
+  }
+}
+
 export function getUnclaimedAchievementsCount(data: SaveData): number {
   const claimed = new Set(data.claimedAchievements || []);
   return data.unlockedAchievements.filter((id) => !claimed.has(id)).length;
+}
+
+export function getUnclaimedMissionsAndAchievementsCount(
+  data: SaveData,
+  weeklyMissions: MissionDef[],
+  seasonalMissions: MissionDef[]
+): number {
+  const achCount = getUnclaimedAchievementsCount(data);
+  const claimedWeekly = new Set(data.claimedWeeklyMissions || []);
+  const claimedSeasonal = new Set(data.claimedSeasonalMissions || []);
+
+  const wkReady = weeklyMissions.filter((m) => {
+    if (claimedWeekly.has(m.id)) return false;
+    const p = getMissionProgress(data, m);
+    return p.current >= p.target;
+  }).length;
+
+  const snReady = seasonalMissions.filter((m) => {
+    if (claimedSeasonal.has(m.id)) return false;
+    const p = getMissionProgress(data, m);
+    return p.current >= p.target;
+  }).length;
+
+  return achCount + wkReady + snReady;
+}
+
+export function claimWeeklyMission(
+  data: SaveData,
+  mission: MissionDef
+): SaveData {
+  if (data.claimedWeeklyMissions.includes(mission.id)) return data;
+  const prog = getMissionProgress(data, mission);
+  if (prog.current < prog.target) return data;
+  const next: SaveData = {
+    ...data,
+    coins: data.coins + mission.reward,
+    claimedWeeklyMissions: [...data.claimedWeeklyMissions, mission.id],
+  };
+  writeSaveData(next);
+  return next;
+}
+
+export function claimSeasonalMission(
+  data: SaveData,
+  mission: MissionDef
+): SaveData {
+  if (data.claimedSeasonalMissions.includes(mission.id)) return data;
+  const prog = getMissionProgress(data, mission);
+  if (prog.current < prog.target) return data;
+  const next: SaveData = {
+    ...data,
+    coins: data.coins + mission.reward,
+    claimedSeasonalMissions: [...data.claimedSeasonalMissions, mission.id],
+  };
+  writeSaveData(next);
+  return next;
 }
 
 export function evaluateAchievements(data: SaveData): {
@@ -663,7 +1253,7 @@ export function evaluateAchievements(data: SaveData): {
     return { updated: data, newlyUnlocked };
   }
 
-  // Rewards are NOT added automatically anymore — player claims them inside Missions & Achievements!
+  // Rewards are NOT added automatically — player claims them inside Missions & Trophy Vault!
   const updated: SaveData = {
     ...data,
     unlockedAchievements: Array.from(set),

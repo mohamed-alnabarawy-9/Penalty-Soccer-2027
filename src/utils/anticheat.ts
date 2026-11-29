@@ -19,6 +19,39 @@ function fnvMix(input: string, seed: number): number {
   return h >>> 0;
 }
 
+export function computeLegacySaveSignature(data: SaveData): string {
+  const payload = JSON.stringify({
+    c: data.coins,
+    g: data.totalGoals,
+    s: data.totalSaves,
+    mw: data.matchesWon,
+    mp: data.matchesPlayed,
+    bs: data.bestStreak,
+    uc: [...(data.unlockedClubs || [])].sort(),
+    sc: data.selectedClubId || '',
+    ub: [...(data.unlockedBalls || [])].sort(),
+    ua: [...(data.unlockedAchievements || [])].sort(),
+    ca: [...(data.claimedAchievements || [])].sort(),
+    pp: {
+      o: data.playerProfile?.overall ?? 40,
+      sp: data.playerProfile?.shotPowerLevel ?? 40,
+      st: data.playerProfile?.staminaLevel ?? 40,
+      f: Math.round((data.playerProfile?.fitness ?? 100) * 10),
+    },
+    rn: data.registeredPlayerName || '',
+    lg: {
+      sn: data.league?.seasonNumber ?? 1,
+      mp: data.league?.matchesPlayed ?? 0,
+      sg: data.league?.seasonGoals ?? 0,
+      ss: data.league?.seasonSaves ?? 0,
+    },
+    bn: data.banRecord ? data.banRecord.code + ':' + data.banRecord.detectedAt : '',
+  });
+  const h1 = fnvMix(SALT_B + '|' + payload, SALT_A);
+  const h2 = fnvMix(payload + '|' + SALT_B, h1 ^ 0x9e3779b9);
+  return `${h1.toString(36)}-${h2.toString(36)}`;
+}
+
 export function computeSaveSignature(data: SaveData): string {
   const payload = JSON.stringify({
     c: data.coins,
@@ -27,29 +60,39 @@ export function computeSaveSignature(data: SaveData): string {
     mw: data.matchesWon,
     mp: data.matchesPlayed,
     bs: data.bestStreak,
-    uc: [...data.unlockedClubs].sort(),
-    sc: data.selectedClubId,
-    ub: [...data.unlockedBalls].sort(),
-    ua: [...data.unlockedAchievements].sort(),
+    uc: [...(data.unlockedClubs || [])].sort(),
+    sc: data.selectedClubId || '',
+    ub: [...(data.unlockedBalls || [])].sort(),
+    ua: [...(data.unlockedAchievements || [])].sort(),
     ca: [...(data.claimedAchievements || [])].sort(),
+    cw: [...(data.claimedWeeklyMissions || [])].sort(),
+    cs: [...(data.claimedSeasonalMissions || [])].sort(),
+    da: data.dailyAttempt
+      ? `${data.dailyAttempt.date}:${data.dailyAttempt.scored ? 1 : 0}:${data.dailyAttempt.coinsAwarded}`
+      : '',
+    fk: data.freeKickLevel ?? 1,
+    tr: (data.trophies || []).length,
     pp: {
       o: data.playerProfile.overall,
       sp: data.playerProfile.shotPowerLevel,
       st: data.playerProfile.staminaLevel,
       f: Math.round(data.playerProfile.fitness * 10),
+      inj: data.playerProfile.injuryStatus || 'healthy',
     },
     rn: data.registeredPlayerName || '',
     lg: {
       sn: data.league.seasonNumber,
+      dv: data.league.division ?? 1,
       mp: data.league.matchesPlayed,
       sg: data.league.seasonGoals,
       ss: data.league.seasonSaves,
+      cr: data.league.cupRound ?? 'qf',
     },
     bn: data.banRecord ? data.banRecord.code + ':' + data.banRecord.detectedAt : '',
   });
   const h1 = fnvMix(SALT_B + '|' + payload, SALT_A);
   const h2 = fnvMix(payload + '|' + SALT_B, h1 ^ 0x9e3779b9);
-  return `${h1.toString(36)}-${h2.toString(36)}`;
+  return `v2:${h1.toString(36)}-${h2.toString(36)}`;
 }
 
 export function verifySaveIntegrity(
@@ -62,6 +105,32 @@ export function verifySaveIntegrity(
       code: 'AC-STAT-COINS',
       reasonAr: 'تم رصد تعديل غير مشروع في رصيد العملات.',
       reasonEn: 'Illegal coin balance modification detected.',
+    };
+  }
+  if (
+    parsed.dailyAttempt &&
+    typeof parsed.dailyAttempt.coinsAwarded === 'number' &&
+    (parsed.dailyAttempt.coinsAwarded < 0 || parsed.dailyAttempt.coinsAwarded > 10)
+  ) {
+    return {
+      ok: false,
+      code: 'AC-STAT-DAILY',
+      reasonAr: 'تم رصد تلاعب في مكافأة المحاولة اليومية.',
+      reasonEn: 'Daily attempt coin reward tampering detected.',
+    };
+  }
+  if (
+    parsed.dailyAttempt?.attemptedAt !== undefined &&
+    (typeof parsed.dailyAttempt.attemptedAt !== 'number' ||
+      !Number.isFinite(parsed.dailyAttempt.attemptedAt) ||
+      parsed.dailyAttempt.attemptedAt < 0 ||
+      parsed.dailyAttempt.attemptedAt > Date.now() + 60_000)
+  ) {
+    return {
+      ok: false,
+      code: 'AC-STAT-DAILY-TIME',
+      reasonAr: 'تم رصد تلاعب في توقيت المحاولة اليومية (24 ساعة).',
+      reasonEn: 'Daily 24-hour attempt timestamp tampering detected.',
     };
   }
   if (
@@ -83,7 +152,7 @@ export function verifySaveIntegrity(
   if (
     typeof parsed.matchesWon === 'number' &&
     typeof parsed.matchesPlayed === 'number' &&
-    parsed.matchesWon > parsed.matchesPlayed + 1
+    parsed.matchesWon > parsed.matchesPlayed + 25
   ) {
     return {
       ok: false,
@@ -93,10 +162,13 @@ export function verifySaveIntegrity(
     };
   }
 
-  // Verify cryptographic signature when an existing save already carries one (or has progressed data)
+  // Verify cryptographic signature when an existing save already carries one (support v1 legacy & v2)
   if (typeof parsed._integritySig === 'string' && parsed._integritySig.length > 0) {
-    const expected = computeSaveSignature(parsed as SaveData);
-    if (parsed._integritySig !== expected) {
+    const sig = parsed._integritySig;
+    const expected = sig.startsWith('v2:')
+      ? computeSaveSignature(parsed as SaveData)
+      : computeLegacySaveSignature(parsed as SaveData);
+    if (sig !== expected) {
       return {
         ok: false,
         code: 'AC-SIG-MISMATCH',

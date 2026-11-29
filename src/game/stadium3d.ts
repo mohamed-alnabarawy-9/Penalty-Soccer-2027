@@ -125,9 +125,16 @@ export class Stadium3DRenderer {
   private particleMeshes: THREE.Mesh[] = [];
 
   private aimBeamMesh: THREE.Mesh;
+  private aimBeamPositions: Float32Array;
+  private aimArrowHeadMesh: THREE.Mesh;
+  private aimArrowMat: THREE.MeshBasicMaterial;
+  private aimCurveTangent = new THREE.Vector3();
+  private aimCurveSide = new THREE.Vector3();
   private aimReticleGroup: THREE.Group;
   private aimRingMat: THREE.MeshBasicMaterial;
   private aimDiscMat: THREE.MeshBasicMaterial;
+  private wallPlayers: PlayerRig[] = [];
+  private targetGroups: THREE.Group[] = [];
   private diveZoneMeshes: Map<
     DiveDirection,
     { group: THREE.Group; fillMat: THREE.MeshBasicMaterial; edgeMat: THREE.LineBasicMaterial }
@@ -325,20 +332,86 @@ export class Stadium3DRenderer {
       });
     }
 
-    // Glowing cyan aim beam + target ring (prominent over-the-shoulder trajectory)
-    this.aimBeamMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.068, 0.3, 1, 16, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: '#22d3ee',
-        transparent: true,
-        opacity: 0.56,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      })
+    // 4-Defender Jumping Wall Pool for Free Kick Challenges
+    for (let i = 0; i < 4; i++) {
+      const wRig = this.createPlayerRig(false, false);
+      wRig.root.visible = false;
+      this.scene.add(wRig.root);
+      this.wallPlayers.push(wRig);
+    }
+
+    // 2 Glowing Target Spots inside Goalmouth for Timed Targets Drill
+    for (let i = 0; i < 2; i++) {
+      const tg = new THREE.Group();
+      const outerTorus = new THREE.Mesh(
+        new THREE.TorusGeometry(0.46, 0.045, 8, 24),
+        new THREE.MeshBasicMaterial({ color: '#facc15' })
+      );
+      const innerTorus = new THREE.Mesh(
+        new THREE.TorusGeometry(0.24, 0.035, 8, 20),
+        new THREE.MeshBasicMaterial({ color: '#22d3ee' })
+      );
+      const disc = new THREE.Mesh(
+        new THREE.CircleGeometry(0.44, 20),
+        new THREE.MeshBasicMaterial({
+          color: '#38bdf8',
+          transparent: true,
+          opacity: 0.25,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      tg.add(disc, outerTorus, innerTorus);
+      tg.visible = false;
+      this.scene.add(tg);
+      this.targetGroups.push(tg);
+    }
+
+    // Curved 3D trajectory ribbon + rotating 3D arrowhead (bends visibly with Joystick/D-Pad Left/Right!)
+    const aimSegs = 16;
+    const vertCount = (aimSegs + 1) * 2;
+    this.aimBeamPositions = new Float32Array(vertCount * 3);
+    const aimIndices: number[] = [];
+    for (let i = 0; i < aimSegs; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      aimIndices.push(a, b, c, b, d, c);
+    }
+    const aimBeamGeo = new THREE.BufferGeometry();
+    aimBeamGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.aimBeamPositions, 3)
     );
+    aimBeamGeo.setIndex(aimIndices);
+    const aimBeamMat = new THREE.MeshBasicMaterial({
+      color: '#22d3ee',
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.aimBeamMesh = new THREE.Mesh(aimBeamGeo, aimBeamMat);
+    this.aimBeamMesh.frustumCulled = false;
+    this.aimBeamMesh.renderOrder = 22;
     this.aimBeamMesh.visible = false;
     this.scene.add(this.aimBeamMesh);
+
+    this.aimArrowMat = new THREE.MeshBasicMaterial({
+      color: '#22d3ee',
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+    });
+    this.aimArrowHeadMesh = new THREE.Mesh(
+      new THREE.ConeGeometry(0.16, 0.44, 14),
+      this.aimArrowMat
+    );
+    this.aimArrowHeadMesh.renderOrder = 24;
+    this.aimArrowHeadMesh.visible = false;
+    this.scene.add(this.aimArrowHeadMesh);
 
     this.aimReticleGroup = new THREE.Group();
     this.aimRingMat = new THREE.MeshBasicMaterial({
@@ -626,10 +699,10 @@ export class Stadium3DRenderer {
       toPxZ(12.6) - toPxZ(0)
     );
 
-    // Realistic Penalty spot (z = PENALTY_Z = 8.6, ~38cm scale)
+    // Realistic Penalty spot (z = PENALTY_Z = 8.6, compact chalk mark)
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(toPxX(0), toPxZ(PENALTY_Z), 4.2, 0, Math.PI * 2);
+    ctx.arc(toPxX(0), toPxZ(PENALTY_Z), 2.3, 0, Math.PI * 2);
     ctx.fill();
 
     // Penalty D-arc connecting cleanly to the 12.6m penalty box line
@@ -2109,14 +2182,66 @@ export class Stadium3DRenderer {
     this.poseStriker(engine, dt);
     this.poseKeeper(engine, dt);
 
-    // 9. Midfield Squad & Corner Celebration vs Defeated Players on Turf (ZERO players behind goal!)
-    const isCornerCeleb = engine.phase === 'winning_celebration';
+    // 8b. Free Kick 4-Defender Wall & Timed Target Rings
+    const hideExtras =
+      engine.phase === 'winning_celebration' || engine.phase === 'match_over';
+    for (let i = 0; i < this.wallPlayers.length; i++) {
+      const wRig = this.wallPlayers[i];
+      const wp = !hideExtras ? engine.wallPositions[i] : undefined;
+      if (!wp) {
+        wRig.root.visible = false;
+        continue;
+      }
+      wRig.root.visible = true;
+      this.applyClubToRig(wRig, defendingClub, false, '');
+      this.resetRigPose(wRig);
+      wRig.root.position.set(wp.x, engine.wallJumpY, wp.z);
+      const dx = engine.spotPos.x - wp.x;
+      const dz = engine.spotPos.z - wp.z;
+      wRig.root.rotation.y = Math.atan2(-dx, -dz);
+      wRig.leftShoulder.rotation.set(0.95, 0, -0.14);
+      wRig.rightShoulder.rotation.set(0.95, 0, 0.14);
+      wRig.leftElbow.rotation.set(1.55, 0, -0.35);
+      wRig.rightElbow.rotation.set(1.55, 0, 0.35);
+      if (engine.wallJumpY > 0.05) {
+        wRig.leftHip.rotation.x = 0.25;
+        wRig.rightHip.rotation.x = 0.25;
+        wRig.leftKnee.rotation.x = -0.45;
+        wRig.rightKnee.rotation.x = -0.45;
+      }
+    }
+
+    for (let i = 0; i < this.targetGroups.length; i++) {
+      const tg = this.targetGroups[i];
+      const tgt =
+        engine.mode === 'timed_targets' && !hideExtras
+          ? engine.activeTargets[i]
+          : undefined;
+      if (!tgt) {
+        tg.visible = false;
+        continue;
+      }
+      tg.visible = true;
+      tg.position.set(tgt.x, tgt.y, -0.12);
+      const pulse = (tgt.radius / 0.48) * (1 + Math.sin(t * 6 + i * 2.1) * 0.08);
+      tg.scale.set(pulse, pulse, 1);
+    }
+
+    // 9. Midfield Squad & Corner Celebration vs Defeated Players on Turf (ZERO players in Free Kick or Solo modes!)
+    const isTwoSidedMode =
+      engine.mode === 'shootout' ||
+      engine.mode === 'cup' ||
+      engine.mode === 'super_cup' ||
+      engine.mode === 'league_cup' ||
+      engine.mode === 'clutch_match';
+    const isCornerCeleb = isTwoSidedMode && engine.phase === 'winning_celebration';
     const showMidfieldSquad =
-      engine.phase === 'stadium_intro' ||
-      engine.phase === 'turn_intro' ||
-      engine.phase === 'walk_up' ||
-      engine.phase === 'huddle' ||
-      isCornerCeleb;
+      isTwoSidedMode &&
+      (engine.phase === 'stadium_intro' ||
+        engine.phase === 'turn_intro' ||
+        engine.phase === 'walk_up' ||
+        engine.phase === 'huddle' ||
+        isCornerCeleb);
 
     const winnerSide = engine.matchWinner || 'player';
     const cornerX = winnerSide === 'player' ? -14.8 : 14.8;
@@ -2164,8 +2289,23 @@ export class Stadium3DRenderer {
             hp.rig.leftShoulder.rotation.set(0.25, 0, -2.55);
             hp.rig.rightShoulder.rotation.set(0.25, 0, 2.55);
           }
+        } else if (hp.slotIdx % 2 === 0) {
+          // Half of defeated players collapse lying flat on the turf!
+          hp.rig.root.position.set(hp.baseX, 0, hp.baseZ);
+          hp.rig.root.rotation.y = 0.25 * (hp.slotIdx === 0 ? -1 : 1);
+          hp.rig.hips.position.y = 0.16;
+          hp.rig.hips.rotation.x = 1.48;
+          hp.rig.torso.rotation.x = 0.08;
+          hp.rig.leftHip.rotation.set(0.05, 0, -0.08);
+          hp.rig.rightHip.rotation.set(-0.05, 0, 0.08);
+          hp.rig.leftKnee.rotation.x = -0.1;
+          hp.rig.rightKnee.rotation.x = -0.1;
+          hp.rig.leftShoulder.rotation.set(1.3, 0, -0.45);
+          hp.rig.rightShoulder.rotation.set(1.3, 0, 0.45);
+          hp.rig.leftElbow.rotation.x = 0.35;
+          hp.rig.rightElbow.rotation.x = 0.35;
         } else {
-          // Losing players sit / collapse dejectedly on the midfield turf!
+          // Other defeated players sit slumped dejectedly on the midfield turf!
           hp.rig.root.position.set(hp.baseX, 0, hp.baseZ);
           hp.rig.root.rotation.y = 0;
           hp.rig.hips.position.y = 0.28;
@@ -2205,7 +2345,7 @@ export class Stadium3DRenderer {
       }
     }
 
-    // 10. Aim Trajectory Beam + Vivid Shooting Target Reticle
+    // 10. Dynamic Curved Aim Trajectory Ribbon + Rotating 3D Arrowhead + Target Reticle
     const showAim =
       engine.role === 'shoot' &&
       engine.isPlayerKickTurn &&
@@ -2218,31 +2358,73 @@ export class Stadium3DRenderer {
             : engine.power >= 0.5
             ? '#facc15'
             : '#22d3ee'
+          : Math.abs(engine.curveHold) > 0.15
+          ? '#38bdf8'
           : '#22d3ee';
 
-      this.aimStartVec.set(engine.ballPos.x, engine.ballPos.y, engine.ballPos.z);
-      this.aimEndVec.set(engine.aimX, engine.aimY, 0.14);
-      this.aimDirVec.subVectors(this.aimEndVec, this.aimStartVec);
-      const len = this.aimDirVec.length();
-      this.aimMidVec.addVectors(this.aimStartVec, this.aimEndVec).multiplyScalar(0.5);
+      const pts = engine.getTrajectoryPreview();
+      if (pts.length >= 17) {
+        for (let i = 0; i <= 16; i++) {
+          const cur = pts[i];
+          const prev = pts[Math.max(0, i - 1)];
+          const next = pts[Math.min(16, i + 1)];
+          this.aimCurveTangent.set(next.x - prev.x, next.y - prev.y, next.z - prev.z);
+          if (this.aimCurveTangent.lengthSq() < 1e-6) {
+            this.aimCurveTangent.set(0, 0, -1);
+          } else {
+            this.aimCurveTangent.normalize();
+          }
+          // Lateral vector tilted subtly by curveHold so bending reads vividly in 3D
+          this.aimCurveSide.crossVectors(this.aimCurveTangent, this.upAxisVec);
+          if (this.aimCurveSide.lengthSq() < 1e-6) {
+            this.aimCurveSide.set(1, 0, 0);
+          } else {
+            this.aimCurveSide.normalize();
+          }
+          const frac = i / 16;
+          const halfWidth = 0.22 * (1 - frac * 0.68);
+          const vIdx = i * 6;
+          this.aimBeamPositions[vIdx] = cur.x - this.aimCurveSide.x * halfWidth;
+          this.aimBeamPositions[vIdx + 1] = cur.y - this.aimCurveSide.y * halfWidth;
+          this.aimBeamPositions[vIdx + 2] = cur.z - this.aimCurveSide.z * halfWidth;
+          this.aimBeamPositions[vIdx + 3] = cur.x + this.aimCurveSide.x * halfWidth;
+          this.aimBeamPositions[vIdx + 4] = cur.y + this.aimCurveSide.y * halfWidth;
+          this.aimBeamPositions[vIdx + 5] = cur.z + this.aimCurveSide.z * halfWidth;
+        }
+        const posAttr = this.aimBeamMesh.geometry.getAttribute(
+          'position'
+        ) as THREE.BufferAttribute;
+        posAttr.needsUpdate = true;
 
-      this.aimBeamMesh.visible = true;
-      this.aimBeamMesh.position.copy(this.aimMidVec);
-      this.aimBeamMesh.scale.set(1, len, 1);
-      this.aimBeamMesh.quaternion.setFromUnitVectors(
-        this.upAxisVec,
-        this.aimDirVec.normalize()
-      );
+        const tip = pts[16];
+        const prevTip = pts[14];
+        this.aimDirVec.set(tip.x - prevTip.x, tip.y - prevTip.y, tip.z - prevTip.z);
+        if (this.aimDirVec.lengthSq() < 1e-6) this.aimDirVec.set(0, 0, -1);
+        this.aimDirVec.normalize();
+        this.aimArrowHeadMesh.visible = true;
+        this.aimArrowHeadMesh.position.set(tip.x, tip.y, Math.max(0.24, tip.z));
+        this.aimArrowHeadMesh.quaternion.setFromUnitVectors(
+          this.upAxisVec,
+          this.aimDirVec
+        );
+        this.aimArrowMat.color.set(targetColor);
+      } else {
+        this.aimArrowHeadMesh.visible = false;
+      }
+
+      this.aimBeamMesh.visible = pts.length >= 17;
       (this.aimBeamMesh.material as THREE.MeshBasicMaterial).color.set(targetColor);
 
       this.aimRingMat.color.set(targetColor);
       this.aimDiscMat.color.set(targetColor);
       this.aimReticleGroup.visible = true;
       this.aimReticleGroup.position.set(engine.aimX, engine.aimY, 0.14);
+      this.aimReticleGroup.rotation.z = -engine.curveHold * 0.55;
       const pulse = 1 + Math.sin(t * 7.5) * 0.09;
       this.aimReticleGroup.scale.set(pulse, pulse, 1);
     } else {
       this.aimBeamMesh.visible = false;
+      this.aimArrowHeadMesh.visible = false;
       this.aimReticleGroup.visible = false;
     }
 
@@ -2396,7 +2578,7 @@ export class Stadium3DRenderer {
         // Quick realistic 1-step left sidestep opening up body angle while staying right in frame!
         const p = engine.strikerStageProgress;
         const stepArc = Math.sin(p * Math.PI);
-        rootRy = -0.2 - 0.14 * p;
+        rootRy = -0.2 - 0.14 * p + engine.strikerBaseYaw;
         torsoRx = -0.07;
         torsoRy = 0.1 * p;
         hipRz = -0.07 * stepArc;
@@ -2415,7 +2597,7 @@ export class Stadium3DRenderer {
         hipY = 0.92 + stepArc * 0.035;
       } else if (engine.strikerRunStage === 'sprint') {
         // Curved athletic acceleration sprint from left side toward the penalty spot
-        rootRy = -0.22;
+        rootRy = -0.22 + engine.strikerBaseYaw;
         const swing = Math.sin(engine.strikerKickCycle) * 0.64;
         torsoRx = -0.18;
         torsoRy = -Math.sin(engine.strikerKickCycle) * 0.08;
@@ -2433,7 +2615,7 @@ export class Stadium3DRenderer {
       } else {
         // Stage 3: Left plant foot beside ball + natural left body lean + whip RIGHT leg across for curved strike!
         const s = engine.strikerStrikeSwing; // -1..+0.95
-        rootRy = -0.26;
+        rootRy = -0.26 + engine.strikerBaseYaw;
         hipY = 0.88;
         hipRz = s > 0 ? 0.14 : -0.06;
         torsoRx = -0.06 + Math.max(0, s) * 0.18;
@@ -2465,7 +2647,7 @@ export class Stadium3DRenderer {
       }
     } else if (engine.phase === 'ball_flight') {
       dampRate = 12;
-      rootRy = -0.24;
+      rootRy = -0.24 + engine.strikerBaseYaw;
       hipRz = 0.1;
       torsoRx = 0.12;
       torsoRy = 0.24;
@@ -2510,7 +2692,7 @@ export class Stadium3DRenderer {
         }
       } else {
         // Defeated kicker collapses sitting on the turf in disappointment!
-        rootRy = -0.15;
+        rootRy = -0.15 + engine.strikerBaseYaw;
         hipY = 0.28;
         hipRx = -0.18;
         torsoRx = -0.46;
@@ -2529,7 +2711,7 @@ export class Stadium3DRenderer {
       }
     } else if (engine.phase === 'result') {
       dampRate = 10;
-      rootRy = -0.18;
+      rootRy = -0.18 + engine.strikerBaseYaw;
       if (engine.playerReaction === 'celebrate') {
         const jump = Math.abs(Math.sin(t * 7.2)) * 0.26;
         hipY = 0.94 + jump;
@@ -2551,7 +2733,7 @@ export class Stadium3DRenderer {
     } else {
       // Crisp poised penalty readiness stance left of ball facing goal with subtle breathing
       const breathe = Math.sin(t * 3.5) * 0.02;
-      rootRy = -0.24;
+      rootRy = -0.24 + engine.strikerBaseYaw;
       hipY = 0.94 + breathe;
       torsoRx = -0.06;
       lHipX = 0.16;
@@ -2652,22 +2834,22 @@ export class Stadium3DRenderer {
         lElX = 0.22;
         rElX = 0.22;
       } else {
-        // Defeated keeper sits dejectedly on the goalmouth turf!
-        hipY = 0.26;
-        hipRx = -0.16;
-        torsoRx = -0.5;
-        lHipX = 1.26;
-        rHipX = 1.14;
-        lHipZ = -0.16;
-        rHipZ = 0.16;
-        lKneeX = -1.35;
-        rKneeX = -0.85;
-        lShX = 0.86;
-        lShZ = -0.3;
-        rShX = 0.86;
-        rShZ = 0.3;
-        lElX = 1.35;
-        rElX = 1.35;
+        // Defeated keeper lies flat on the goalmouth turf!
+        hipY = 0.16;
+        hipRx = 1.48;
+        torsoRx = 0.06;
+        lHipX = 0.05;
+        rHipX = -0.05;
+        lHipZ = -0.08;
+        rHipZ = 0.08;
+        lKneeX = -0.08;
+        rKneeX = -0.08;
+        lShX = 1.25;
+        lShZ = -0.48;
+        rShX = 1.25;
+        rShZ = 0.48;
+        lElX = 0.35;
+        rElX = 0.35;
       }
     } else if (
       engine.keeperDiveDir &&
