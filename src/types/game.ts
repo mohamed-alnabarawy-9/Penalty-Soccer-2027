@@ -5,21 +5,25 @@ export type GameMode =
   | 'cup'
   | 'super_cup'
   | 'league_cup'
+  | 'champions_cup'
   | 'daily'
   | 'freekick'
   | 'crossbar'
   | 'timed_targets'
   | 'keeper_duel'
   | 'clutch_match';
+export type WeatherType = 'clear' | 'cold' | 'windy' | 'rain' | 'snow' | 'foggy';
 export type TurnRole = 'shoot' | 'save';
 
 export type ScreenView = 'splash' | 'menu' | 'locker' | 'playing';
 
 export type DiveDirection =
   | 'left-high'
+  | 'left-mid'
   | 'left-low'
   | 'center'
   | 'right-low'
+  | 'right-mid'
   | 'right-high';
 
 export type ShotOutcome = 'goal' | 'saved' | 'missed' | 'woodwork';
@@ -34,6 +38,7 @@ export interface FreeKickChallengeConfig {
   offsetX: number;
   hasWall: boolean;
   kicksTotal: number;
+  isCustom?: boolean;
 }
 
 export interface ChallengeLaunchConfig {
@@ -122,7 +127,15 @@ export interface TrophyRecord {
   titleEn: string;
   season: number;
   clubId: string;
-  type: 'league' | 'cup' | 'super_cup' | 'league_cup' | 'golden_boot' | 'golden_glove' | 'challenge';
+  type:
+    | 'league'
+    | 'cup'
+    | 'super_cup'
+    | 'league_cup'
+    | 'champions_cup'
+    | 'golden_boot'
+    | 'golden_glove'
+    | 'challenge';
   earnedAt: number;
 }
 
@@ -200,6 +213,8 @@ export interface LeagueSeasonState {
   superCupOpponentId?: string;
   leagueCupRound?: CupRound;
   leagueCupOpponentId?: string;
+  championsCupRound?: CupRound;
+  championsCupOpponentId?: string;
 }
 
 export interface PlayerProfile {
@@ -262,6 +277,7 @@ export interface SaveData {
   nameRegistered?: boolean;
   tutorialSeen?: boolean;
   banRecord?: BanRecord | null;
+  managerCareer?: import('./manager').ManagerCareerState;
   _integritySig?: string;
 }
 
@@ -337,4 +353,8 @@ export interface MatchHudState {
   challengeTimeLeft: number;
   freeKickLevel: number;
   freeKickHasWall: boolean;
+  weather?: WeatherType;
+  cameraPanned?: boolean;
+  celebrationStyle?: 'siuuu' | 'messi' | 'salah';
+  spinChoice?: 'none' | 'right' | 'left';
 }

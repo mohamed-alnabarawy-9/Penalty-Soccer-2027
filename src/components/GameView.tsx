@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   CalendarCheck,
   Check,
   ChevronLeft,
@@ -105,12 +106,19 @@ export const GameView: React.FC<GameViewProps> = ({
   const strikerLabelRef = useRef<HTMLDivElement | null>(null);
   const keeperLabelRef = useRef<HTMLDivElement | null>(null);
   const shootPointerId = useRef<number | null>(null);
-  const aimHoldPointerRef = useRef<boolean>(false);
   const swipeStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const camDragMovedRef = useRef<{ lastX: number; lastY: number; moved: boolean } | null>(null);
+  const arrowLongPressTimerRef = useRef<number | null>(null);
+  const spinPickedThisOpenRef = useRef(false);
 
   const [paused, setPaused] = useState(false);
   const [matchNonce, setMatchNonce] = useState(0);
   const [redirectSec, setRedirectSec] = useState(3);
+  const [spinMenu, setSpinMenu] = useState<{ open: boolean; x: number; y: number }>({
+    open: false,
+    x: 0,
+    y: 0,
+  });
 
   const lang = saveData.language;
   const t = TEXT[lang];
@@ -149,6 +157,13 @@ export const GameView: React.FC<GameViewProps> = ({
         EGYPTIAN_CLUBS[0]
       );
     }
+    if (mode === 'champions_cup' && saveData.league.championsCupOpponentId) {
+      return (
+        EGYPTIAN_CLUBS.find((c) => c.id === saveData.league.championsCupOpponentId) ||
+        EGYPTIAN_CLUBS.find((c) => c.id !== club.id) ||
+        EGYPTIAN_CLUBS[0]
+      );
+    }
     const others = EGYPTIAN_CLUBS.filter((c) => c.id !== club.id);
     return others[Math.floor(Math.random() * others.length)] || EGYPTIAN_CLUBS[0];
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -159,6 +174,7 @@ export const GameView: React.FC<GameViewProps> = ({
     saveData.league.cupOpponentId,
     saveData.league.superCupOpponentId,
     saveData.league.leagueCupOpponentId,
+    saveData.league.championsCupOpponentId,
   ]);
 
   const ballSkin =
@@ -180,6 +196,7 @@ export const GameView: React.FC<GameViewProps> = ({
     mode === 'cup' ||
     mode === 'super_cup' ||
     mode === 'league_cup' ||
+    mode === 'champions_cup' ||
     mode === 'clutch_match';
 
   const [hud, setHud] = useState<MatchHudState>({
@@ -225,7 +242,7 @@ export const GameView: React.FC<GameViewProps> = ({
     keeperLabelPos: null,
     challengeTimeLeft: mode === 'timed_targets' ? 45 : 0,
     freeKickLevel: challengeConfig?.freeKick?.level ?? 1,
-    freeKickHasWall: Boolean(challengeConfig?.freeKick?.hasWall),
+    freeKickHasWall: false,
   });
 
   const clubRef = useRef(club);
@@ -380,6 +397,20 @@ export const GameView: React.FC<GameViewProps> = ({
     }
   }, [lang, t]);
 
+  useEffect(() => {
+    if (
+      hud.role !== 'shoot' ||
+      !hud.isPlayerKickTurn ||
+      (hud.phase !== 'aiming' && hud.phase !== 'charging')
+    ) {
+      if (arrowLongPressTimerRef.current !== null) {
+        window.clearTimeout(arrowLongPressTimerRef.current);
+        arrowLongPressTimerRef.current = null;
+      }
+      setSpinMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
+    }
+  }, [hud.role, hud.isPlayerKickTurn, hud.phase]);
+
   // Auto-redirect to League/Cup Standings after League Shootout or Egypt Cup ends
   useEffect(() => {
     if (hud.phase !== 'match_over' || (mode !== 'shootout' && mode !== 'cup')) {
@@ -417,9 +448,6 @@ export const GameView: React.FC<GameViewProps> = ({
           if (keys.has('ArrowDown') || keys.has('KeyS')) dy += 0.045;
           if (dx !== 0 || dy !== 0) {
             eng.nudgeAim(dx * 2.2, -dy * 1.5);
-            if (dx !== 0) {
-              eng.adjustCurve(Math.sign(dx) * 0.024);
-            }
           }
         } else if (eng.role === 'save' && eng.phase === 'aiming') {
           if (keys.has('ArrowLeft') || keys.has('KeyA')) {
@@ -593,6 +621,36 @@ export const GameView: React.FC<GameViewProps> = ({
     eng?.releaseCharge();
   };
 
+  const clearArrowLongPress = () => {
+    if (arrowLongPressTimerRef.current !== null) {
+      window.clearTimeout(arrowLongPressTimerRef.current);
+      arrowLongPressTimerRef.current = null;
+    }
+  };
+
+  const openSpinMenuAt = (clientX: number, clientY: number) => {
+    spinPickedThisOpenRef.current = false;
+    soundEngine.playClick();
+    const w = typeof window !== 'undefined' ? window.innerWidth : 900;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 500;
+    setSpinMenu({
+      open: true,
+      x: Math.max(104, Math.min(w - 104, clientX)),
+      y: Math.max(82, Math.min(h - 118, clientY)),
+    });
+  };
+
+  const closeSpinMenu = (chosen?: 'right' | 'left') => {
+    if (chosen) {
+      spinPickedThisOpenRef.current = true;
+      soundEngine.playClick();
+      engineRef.current?.toggleSpinChoice(chosen);
+    } else if (!spinPickedThisOpenRef.current) {
+      engineRef.current?.toggleSpinChoice('none');
+    }
+    setSpinMenu((prev) => ({ ...prev, open: false }));
+  };
+
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     soundEngine.unlock();
     const trustBan = botMonitorRef.current.checkEventTrust(
@@ -602,11 +660,40 @@ export const GameView: React.FC<GameViewProps> = ({
       banCallbackRef.current(trustBan);
       return;
     }
-    // Joystick-Only Aiming when shooting: ignore canvas taps for aiming
-    if (hud.role === 'shoot') {
-      aimHoldPointerRef.current = false;
+
+    if (spinMenu.open) {
+      closeSpinMenu();
       return;
     }
+
+    swipeStart.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    camDragMovedRef.current = {
+      lastX: e.clientX,
+      lastY: e.clientY,
+      moved: false,
+    };
+
+    // Aiming is STRICTLY via Joystick/Buttons — touching screen NEVER moves aim.
+    // Long-pressing on the 3D white arrow opens explicit "لف يمين" / "لف شمال" curve options.
+    if (hud.role === 'shoot') {
+      clearArrowLongPress();
+      if (hud.isPlayerKickTurn && hud.canControl) {
+        const arrowHit = renderer3dRef.current?.isPointNearWhiteArrow(
+          e.clientX,
+          e.clientY
+        );
+        if (arrowHit?.hit) {
+          const menuX = arrowHit.x;
+          const menuY = arrowHit.y;
+          arrowLongPressTimerRef.current = window.setTimeout(() => {
+            arrowLongPressTimerRef.current = null;
+            openSpinMenuAt(menuX, menuY);
+          }, 320);
+        }
+      }
+      return;
+    }
+
     if (hud.role !== 'save' || !hud.canControl) return;
     // Allow tapping directly ANYWHERE inside the goalmouth to pre-select/dive to that exact spot!
     const goalPt = renderer3dRef.current?.screenToGoalPoint(e.clientX, e.clientY);
@@ -617,21 +704,33 @@ export const GameView: React.FC<GameViewProps> = ({
         return;
       }
       engineRef.current?.triggerCustomKeeperDive(goalPt.x, goalPt.y);
+      camDragMovedRef.current.moved = true;
     }
-    swipeStart.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (
-      hud.role !== 'save' ||
-      !swipeStart.current ||
-      swipeStart.current.id !== e.pointerId
-    ) {
+    if (!swipeStart.current || swipeStart.current.id !== e.pointerId) {
       return;
     }
+    const last = camDragMovedRef.current;
+    if (hud.role === 'shoot') {
+      if (last) {
+        const moveDx = e.clientX - last.lastX;
+        const moveDy = e.clientY - last.lastY;
+        last.lastX = e.clientX;
+        last.lastY = e.clientY;
+        if (Math.hypot(e.clientX - swipeStart.current.x, e.clientY - swipeStart.current.y) > 8) {
+          clearArrowLongPress();
+          last.moved = true;
+          engineRef.current?.setCameraFreeLookDelta(moveDx, moveDy);
+        }
+      }
+      return;
+    }
+    if (hud.role !== 'save') return;
     const dx = e.clientX - swipeStart.current.x;
     const dy = e.clientY - swipeStart.current.y;
-    if (Math.hypot(dx, dy) > 26) {
+    if (Math.hypot(dx, dy) > 26 && hud.canControl && !last?.moved) {
       const ban = botMonitorRef.current.recordKeeperAction(e.nativeEvent.isTrusted);
       if (ban) {
         banCallbackRef.current(ban);
@@ -645,20 +744,29 @@ export const GameView: React.FC<GameViewProps> = ({
         if (Math.abs(dx) < 22 && dy < -18) {
           dir = 'center';
         } else if (dx < 0) {
-          dir = dy < -16 ? 'left-high' : 'left-low';
+          dir = dy < -28 ? 'left-high' : dy > 18 ? 'left-low' : 'left-mid';
         } else {
-          dir = dy < -16 ? 'right-high' : 'right-low';
+          dir = dy < -28 ? 'right-high' : dy > 18 ? 'right-low' : 'right-mid';
         }
         engineRef.current?.triggerKeeperDive(dir);
       }
       swipeStart.current = null;
+    } else if (last && hud.phase === 'aiming') {
+      const moveDx = e.clientX - last.lastX;
+      const moveDy = e.clientY - last.lastY;
+      last.lastX = e.clientX;
+      last.lastY = e.clientY;
+      if (Math.hypot(dx, dy) > 10) {
+        engineRef.current?.setCameraFreeLookDelta(moveDx, moveDy);
+      }
     }
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    aimHoldPointerRef.current = false;
+    clearArrowLongPress();
     if (swipeStart.current?.id === e.pointerId) {
       swipeStart.current = null;
+      camDragMovedRef.current = null;
     }
   };
 
@@ -823,6 +931,21 @@ export const GameView: React.FC<GameViewProps> = ({
                 </span>
               </span>
             )}
+            {hud.weather && (
+              <span className="hidden items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-200 lg:inline-flex">
+                {hud.weather === 'rain'
+                  ? t.weatherRain
+                  : hud.weather === 'windy'
+                  ? t.weatherWindy
+                  : hud.weather === 'snow'
+                  ? t.weatherSnow
+                  : hud.weather === 'cold'
+                  ? t.weatherCold
+                  : hud.weather === 'foggy'
+                  ? t.weatherFoggy
+                  : t.weatherClear}
+              </span>
+            )}
           </div>
         </div>
 
@@ -831,6 +954,7 @@ export const GameView: React.FC<GameViewProps> = ({
         hud.mode === 'cup' ||
         hud.mode === 'super_cup' ||
         hud.mode === 'league_cup' ||
+        hud.mode === 'champions_cup' ||
         hud.mode === 'clutch_match' ? (
           <div className="flex flex-col items-center">
             <div className="flex items-center gap-2.5 rounded-lg border border-[#d4af37]/45 bg-[#07080b]/82 px-3 py-1 shadow-md">
@@ -847,6 +971,11 @@ export const GameView: React.FC<GameViewProps> = ({
               {hud.mode === 'league_cup' && (
                 <span className="hidden rounded bg-purple-400 px-1.5 py-0.5 text-[9px] font-black text-[#07080b] sm:inline">
                   {t.leagueCupBadge}
+                </span>
+              )}
+              {hud.mode === 'champions_cup' && (
+                <span className="hidden rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-black text-[#07080b] sm:inline">
+                  {t.championsCupBadge}
                 </span>
               )}
               {hud.mode === 'clutch_match' && (
@@ -1019,6 +1148,20 @@ export const GameView: React.FC<GameViewProps> = ({
 
         {/* Right: Quick Action Controls */}
         <div className="pointer-events-auto flex items-center gap-1">
+          {hud.cameraPanned && (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                soundEngine.playClick();
+                engineRef.current?.resetCameraFreeLook();
+              }}
+              className="flex h-8 items-center gap-1 rounded-lg border border-cyan-400/60 bg-cyan-950/90 px-2 text-[10px] font-black text-cyan-200 hover:bg-cyan-900 active:scale-95"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>{t.resetCameraLabel}</span>
+            </button>
+          )}
           <button
             type="button"
             onPointerDown={(e) => {
@@ -1092,6 +1235,14 @@ export const GameView: React.FC<GameViewProps> = ({
                     saveData.league.leagueCupRound === 'sf'
                       ? t.cupSfLabel
                       : saveData.league.leagueCupRound === 'final'
+                      ? t.cupFinalLabel
+                      : t.cupQfLabel
+                  }`
+                : mode === 'champions_cup'
+                ? `${t.championsCupTitle} · ${
+                    saveData.league.championsCupRound === 'sf'
+                      ? t.cupSfLabel
+                      : saveData.league.championsCupRound === 'final'
                       ? t.cupFinalLabel
                       : t.cupQfLabel
                   }`
@@ -1401,6 +1552,51 @@ export const GameView: React.FC<GameViewProps> = ({
               dir="ltr"
               className="fixed bottom-2.5 right-2.5 z-20 flex items-end gap-2 sm:bottom-4 sm:right-5"
             >
+              {/* White Arrow Long-Press Trigger Button */}
+              <div className="flex flex-col items-center gap-1">
+                {hud.spinChoice && hud.spinChoice !== 'none' && (
+                  <span className="rounded bg-[#07080b]/85 border border-white/40 px-2 py-0.5 text-[10px] font-black text-white shadow whitespace-nowrap">
+                    {hud.spinChoice === 'right'
+                      ? lang === 'ar'
+                        ? 'لف يمين ↱'
+                        : 'Curve R ↱'
+                      : lang === 'ar'
+                      ? 'لف شمال ↰'
+                      : 'Curve L ↰'}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={!hud.canControl}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    clearArrowLongPress();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const mx = rect.left + rect.width / 2;
+                    const my = rect.top - 14;
+                    arrowLongPressTimerRef.current = window.setTimeout(() => {
+                      arrowLongPressTimerRef.current = null;
+                      openSpinMenuAt(mx, my);
+                    }, 300);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    clearArrowLongPress();
+                  }}
+                  onPointerCancel={clearArrowLongPress}
+                  onPointerLeave={clearArrowLongPress}
+                  aria-label={lang === 'ar' ? 'ضغط مطول على السهم الأبيض للف' : 'Long-press white arrow to curve'}
+                  title={lang === 'ar' ? 'ضغط مطوّل للفّ الكرة' : 'Long-press to Curve'}
+                  className={`flex h-12 w-12 touch-none flex-col items-center justify-center rounded-full border-2 shadow-xl transition active:scale-95 ${
+                    hud.spinChoice && hud.spinChoice !== 'none'
+                      ? 'border-[#facc15] bg-white text-[#07080b]'
+                      : 'border-white/85 bg-white/95 text-[#07080b] hover:bg-white'
+                  }`}
+                >
+                  <ArrowUpRight className="h-5 w-5 stroke-[2.75]" />
+                </button>
+              </div>
+
               <div className="flex flex-col items-center gap-0.5">
                 {hud.readinessState && (
                   <span
@@ -1458,6 +1654,38 @@ export const GameView: React.FC<GameViewProps> = ({
                 </span>
               </button>
             </div>
+
+            {/* White Arrow Explicit Curve Menu ("لف يمين" / "لف شمال") */}
+            {spinMenu.open && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{ left: spinMenu.x, top: spinMenu.y }}
+                className="fixed z-40 flex -translate-x-1/2 -translate-y-full items-center gap-1.5 rounded-2xl border-2 border-white/85 bg-[#070d1b]/95 p-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.85)] backdrop-blur-md"
+              >
+                <button
+                  type="button"
+                  onClick={() => closeSpinMenu('left')}
+                  className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-black transition active:scale-95 whitespace-nowrap ${
+                    hud.spinChoice === 'left'
+                      ? 'border-[#facc15] bg-[#facc15] text-[#07080b]'
+                      : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  {lang === 'ar' ? '↰ لف شمال' : '↰ Curve Left'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => closeSpinMenu('right')}
+                  className={`min-h-[38px] rounded-xl border px-3.5 text-xs font-black transition active:scale-95 whitespace-nowrap ${
+                    hud.spinChoice === 'right'
+                      ? 'border-[#facc15] bg-[#facc15] text-[#07080b]'
+                      : 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  {lang === 'ar' ? 'لف يمين ↱' : 'Curve Right ↱'}
+                </button>
+              </div>
+            )}
           </>
         )}
 
@@ -1471,8 +1699,8 @@ export const GameView: React.FC<GameViewProps> = ({
               dir="ltr"
               className="pointer-events-none fixed inset-x-0 bottom-2 z-20 flex items-end justify-between px-2.5 sm:bottom-3 sm:px-5"
             >
-              {/* Enlarged Left Corner Dive Pads */}
-              <div className="pointer-events-auto flex flex-col gap-1.5">
+              {/* 3 Left Corner Dive Pads (High, Mid, Low) */}
+              <div className="pointer-events-auto flex flex-col gap-1">
                 <button
                   type="button"
                   onPointerDown={(e) => {
@@ -1486,7 +1714,7 @@ export const GameView: React.FC<GameViewProps> = ({
                     }
                     engineRef.current?.triggerKeeperDive('left-high');
                   }}
-                  className={`min-h-[54px] min-w-[116px] rounded-xl border-2 px-3 py-2 text-xs font-black active:scale-95 transition sm:min-h-[60px] sm:min-w-[134px] sm:text-sm ${
+                  className={`min-h-[40px] min-w-[108px] rounded-xl border-2 px-2.5 py-1.5 text-[11px] font-black active:scale-95 transition sm:min-h-[46px] sm:min-w-[126px] sm:text-xs ${
                     hud.selectedDive === 'left-high'
                       ? 'border-sky-300 bg-blue-600 text-white shadow-[0_0_18px_rgba(56,189,248,0.85)]'
                       : 'border-[#d4af37]/75 bg-[#07080b]/80 text-[#f3d26b] hover:bg-[#07080b]/95'
@@ -1505,9 +1733,30 @@ export const GameView: React.FC<GameViewProps> = ({
                       banCallbackRef.current(ban);
                       return;
                     }
+                    engineRef.current?.triggerKeeperDive('left-mid');
+                  }}
+                  className={`min-h-[40px] min-w-[108px] rounded-xl border-2 px-2.5 py-1.5 text-[11px] font-black active:scale-95 transition sm:min-h-[46px] sm:min-w-[126px] sm:text-xs ${
+                    hud.selectedDive === 'left-mid'
+                      ? 'border-sky-300 bg-blue-600 text-white shadow-[0_0_18px_rgba(56,189,248,0.85)]'
+                      : 'border-cyan-400/55 bg-[#07080b]/80 text-cyan-200 hover:bg-[#07080b]/95'
+                  }`}
+                >
+                  ← {t.diveLeftMid}
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const ban = botMonitorRef.current.recordKeeperAction(
+                      e.nativeEvent.isTrusted
+                    );
+                    if (ban) {
+                      banCallbackRef.current(ban);
+                      return;
+                    }
                     engineRef.current?.triggerKeeperDive('left-low');
                   }}
-                  className={`min-h-[54px] min-w-[116px] rounded-xl border-2 px-3 py-2 text-xs font-black active:scale-95 transition sm:min-h-[60px] sm:min-w-[134px] sm:text-sm ${
+                  className={`min-h-[40px] min-w-[108px] rounded-xl border-2 px-2.5 py-1.5 text-[11px] font-black active:scale-95 transition sm:min-h-[46px] sm:min-w-[126px] sm:text-xs ${
                     hud.selectedDive === 'left-low'
                       ? 'border-sky-300 bg-blue-600 text-white shadow-[0_0_18px_rgba(56,189,248,0.85)]'
                       : 'border-white/45 bg-[#07080b]/80 text-white hover:bg-[#07080b]/95'
@@ -1517,8 +1766,8 @@ export const GameView: React.FC<GameViewProps> = ({
                 </button>
               </div>
 
-              {/* Enlarged Right Corner Dive Pads */}
-              <div className="pointer-events-auto flex flex-col gap-1.5">
+              {/* 3 Right Corner Dive Pads (High, Mid, Low) */}
+              <div className="pointer-events-auto flex flex-col gap-1">
                 <button
                   type="button"
                   onPointerDown={(e) => {
@@ -1532,7 +1781,7 @@ export const GameView: React.FC<GameViewProps> = ({
                     }
                     engineRef.current?.triggerKeeperDive('right-high');
                   }}
-                  className={`min-h-[54px] min-w-[116px] rounded-xl border-2 px-3 py-2 text-xs font-black active:scale-95 transition sm:min-h-[60px] sm:min-w-[134px] sm:text-sm ${
+                  className={`min-h-[40px] min-w-[108px] rounded-xl border-2 px-2.5 py-1.5 text-[11px] font-black active:scale-95 transition sm:min-h-[46px] sm:min-w-[126px] sm:text-xs ${
                     hud.selectedDive === 'right-high'
                       ? 'border-sky-300 bg-blue-600 text-white shadow-[0_0_18px_rgba(56,189,248,0.85)]'
                       : 'border-[#d4af37]/75 bg-[#07080b]/80 text-[#f3d26b] hover:bg-[#07080b]/95'
@@ -1551,9 +1800,30 @@ export const GameView: React.FC<GameViewProps> = ({
                       banCallbackRef.current(ban);
                       return;
                     }
+                    engineRef.current?.triggerKeeperDive('right-mid');
+                  }}
+                  className={`min-h-[40px] min-w-[108px] rounded-xl border-2 px-2.5 py-1.5 text-[11px] font-black active:scale-95 transition sm:min-h-[46px] sm:min-w-[126px] sm:text-xs ${
+                    hud.selectedDive === 'right-mid'
+                      ? 'border-sky-300 bg-blue-600 text-white shadow-[0_0_18px_rgba(56,189,248,0.85)]'
+                      : 'border-cyan-400/55 bg-[#07080b]/80 text-cyan-200 hover:bg-[#07080b]/95'
+                  }`}
+                >
+                  {t.diveRightMid} →
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const ban = botMonitorRef.current.recordKeeperAction(
+                      e.nativeEvent.isTrusted
+                    );
+                    if (ban) {
+                      banCallbackRef.current(ban);
+                      return;
+                    }
                     engineRef.current?.triggerKeeperDive('right-low');
                   }}
-                  className={`min-h-[54px] min-w-[116px] rounded-xl border-2 px-3 py-2 text-xs font-black active:scale-95 transition sm:min-h-[60px] sm:min-w-[134px] sm:text-sm ${
+                  className={`min-h-[40px] min-w-[108px] rounded-xl border-2 px-2.5 py-1.5 text-[11px] font-black active:scale-95 transition sm:min-h-[46px] sm:min-w-[126px] sm:text-xs ${
                     hud.selectedDive === 'right-low'
                       ? 'border-sky-300 bg-blue-600 text-white shadow-[0_0_18px_rgba(56,189,248,0.85)]'
                       : 'border-white/45 bg-[#07080b]/80 text-white hover:bg-[#07080b]/95'
@@ -1877,7 +2147,8 @@ export const GameView: React.FC<GameViewProps> = ({
                 {mode === 'shootout' ||
                 mode === 'cup' ||
                 mode === 'super_cup' ||
-                mode === 'league_cup' ? (
+                mode === 'league_cup' ||
+                mode === 'champions_cup' ? (
                   <button
                     type="button"
                     onClick={() => {

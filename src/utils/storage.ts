@@ -123,6 +123,7 @@ export function createInitialLeagueState(
   const cupOpponentId = pickCupOpponent(playerClubId, 'qf');
   const superCupOpponentId = pickCupOpponent(playerClubId, 'final', cupOpponentId);
   const leagueCupOpponentId = pickCupOpponent(playerClubId, 'qf', superCupOpponentId);
+  const championsCupOpponentId = pickCupOpponent(playerClubId, 'qf', leagueCupOpponentId);
   return {
     seasonNumber,
     division,
@@ -142,6 +143,8 @@ export function createInitialLeagueState(
     superCupOpponentId,
     leagueCupRound: 'qf',
     leagueCupOpponentId,
+    championsCupRound: 'qf',
+    championsCupOpponentId,
   };
 }
 
@@ -326,6 +329,53 @@ export function advanceLeagueCupMatch(
       leagueCupRound: 'won',
     },
     wonLeagueCupTitle: true,
+  };
+}
+
+export function advanceChampionsCupMatch(
+  league: LeagueSeasonState,
+  playerWon: boolean,
+  playerClubId: string
+): { nextLeague: LeagueSeasonState; wonChampionsCupTitle: boolean } {
+  const currentRound = league.championsCupRound ?? 'qf';
+  if (currentRound === 'won' || currentRound === 'eliminated') {
+    return { nextLeague: league, wonChampionsCupTitle: false };
+  }
+  if (!playerWon) {
+    return {
+      nextLeague: {
+        ...league,
+        championsCupRound: 'eliminated',
+      },
+      wonChampionsCupTitle: false,
+    };
+  }
+  if (currentRound === 'qf') {
+    return {
+      nextLeague: {
+        ...league,
+        championsCupRound: 'sf',
+        championsCupOpponentId: pickCupOpponent(playerClubId, 'sf', league.championsCupOpponentId),
+      },
+      wonChampionsCupTitle: false,
+    };
+  }
+  if (currentRound === 'sf') {
+    return {
+      nextLeague: {
+        ...league,
+        championsCupRound: 'final',
+        championsCupOpponentId: pickCupOpponent(playerClubId, 'final', league.championsCupOpponentId),
+      },
+      wonChampionsCupTitle: false,
+    };
+  }
+  return {
+    nextLeague: {
+      ...league,
+      championsCupRound: 'won',
+    },
+    wonChampionsCupTitle: true,
   };
 }
 
@@ -631,19 +681,34 @@ export function isContractLocked(data: SaveData): boolean {
   return true;
 }
 
-export const DAILY_ATTEMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export function getLatestFiveAmMs(now = Date.now()): number {
+  const d = new Date(now);
+  const fiveAm = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 5, 0, 0, 0);
+  if (d.getHours() < 5) {
+    fiveAm.setDate(fiveAm.getDate() - 1);
+  }
+  return fiveAm.getTime();
+}
+
+export function getDailyCycleDateKey(now = Date.now()): string {
+  const cycleStart = new Date(getLatestFiveAmMs(now));
+  const y = cycleStart.getFullYear();
+  const m = String(cycleStart.getMonth() + 1).padStart(2, '0');
+  const d = String(cycleStart.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export function getDailyAttemptRemainingMs(data: SaveData, now = Date.now()): number {
   const rec = data.dailyAttempt;
   if (!rec) return 0;
+  const latestFiveAm = getLatestFiveAmMs(now);
+  const nextFiveAm = latestFiveAm + 24 * 60 * 60 * 1000;
   if (typeof rec.attemptedAt === 'number' && Number.isFinite(rec.attemptedAt)) {
-    return Math.max(0, rec.attemptedAt + DAILY_ATTEMPT_COOLDOWN_MS - now);
+    return rec.attemptedAt >= latestFiveAm ? Math.max(0, nextFiveAm - now) : 0;
   }
-  // Legacy fallback (saves created before attemptedAt): active until local midnight
-  if (rec.date === getTodayDateKey()) {
-    const end = new Date(now);
-    end.setHours(24, 0, 0, 0);
-    return Math.max(0, end.getTime() - now);
+  // Legacy fallback (saves created before attemptedAt)
+  if (rec.date === getDailyCycleDateKey(now) || rec.date === getTodayDateKey()) {
+    return Math.max(0, nextFiveAm - now);
   }
   return 0;
 }
@@ -665,13 +730,13 @@ export function recordDailyAttempt(data: SaveData, scored: boolean): SaveData {
   if (isDailyAttemptUsedToday(data, now)) {
     return data;
   }
-  const today = getTodayDateKey();
+  const cycleKey = getDailyCycleDateKey(now);
   const coinsAwarded = scored ? 10 : 0;
   const next: SaveData = {
     ...data,
     coins: data.coins + coinsAwarded,
     dailyAttempt: {
-      date: today,
+      date: cycleKey,
       scored,
       coinsAwarded,
       attemptedAt: now,
@@ -898,6 +963,10 @@ export function loadSaveData(): SaveData {
       ? {
           ...parsed.league!,
           division: parsed.league!.division === 2 ? 2 : 1,
+          matchesPlayed: Math.max(
+            0,
+            Math.min(SEASON_LENGTH, parsed.league!.matchesPlayed ?? 0)
+          ),
           seasonGoals: parsed.league!.seasonGoals ?? 0,
           seasonSaves: parsed.league!.seasonSaves ?? 0,
           seasonWins: parsed.league!.seasonWins ?? 0,
@@ -923,6 +992,12 @@ export function loadSaveData(): SaveData {
             parsed.league!.leagueCupOpponentId.length > 0
               ? parsed.league!.leagueCupOpponentId
               : pickCupOpponent(selectedClubId, parsed.league!.leagueCupRound ?? 'qf'),
+          championsCupRound: parsed.league!.championsCupRound ?? 'qf',
+          championsCupOpponentId:
+            typeof parsed.league!.championsCupOpponentId === 'string' &&
+            parsed.league!.championsCupOpponentId.length > 0
+              ? parsed.league!.championsCupOpponentId
+              : pickCupOpponent(selectedClubId, parsed.league!.championsCupRound ?? 'qf'),
         }
       : createInitialLeagueState(1, 1, selectedClubId);
 
@@ -1007,6 +1082,10 @@ export function loadSaveData(): SaveData {
           ? parsed.tutorialSeen
           : DEFAULT_SAVE.tutorialSeen,
       league: leagueData,
+      managerCareer:
+        parsed.managerCareer && typeof parsed.managerCareer.clubId === 'string'
+          ? parsed.managerCareer
+          : undefined,
       banRecord: existingBan || parsed.banRecord || null,
     };
 

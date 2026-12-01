@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  Briefcase,
   CalendarCheck,
   ChevronLeft,
   ChevronRight,
@@ -14,22 +15,14 @@ import {
   Newspaper,
   Play,
   Settings,
-  Shield,
   Sparkles,
   Star,
-  Trophy,
   Volume2,
   VolumeX,
   X,
   Zap,
 } from 'lucide-react';
-import salahImg from '../assets/images/salah_stadium_hero_1795803760088.jpg';
-import messiImg from '../assets/images/legend_messi_1795896813396.jpg';
-import ronaldoImg from '../assets/images/legend_ronaldo_1795896814731.jpg';
-import peleImg from '../assets/images/legend_pele_1795896816196.jpg';
-import maradonaImg from '../assets/images/legend_maradona_1795896814913.jpg';
-import ronaldinhoImg from '../assets/images/legend_ronaldinho_1795896815239.jpg';
-import neymarImg from '../assets/images/legend_neymar_1795896815537.jpg';
+import { LEGENDS } from '../data/legends';
 import {
   ACHIEVEMENTS,
   computeTakerLineup,
@@ -56,7 +49,8 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface MainMenuProps {
   saveData: SaveData;
   onStartGame: (mode: GameMode) => void;
-  onOpenTournaments: () => void;
+  onOpenTournaments?: () => void;
+  onOpenManagerMode: () => void;
   onOpenLocker: () => void;
   onOpenTraining: () => void;
   onOpenStandings: () => void;
@@ -70,244 +64,11 @@ interface MainMenuProps {
   onToggleFullscreen: () => void;
 }
 
-interface LegendSpotlight {
-  id: string;
-  image: string;
-  ovr: number;
-  number: number;
-  position: string;
-  nameAr: string;
-  nameEn: string;
-  titleAr: string;
-  titleEn: string;
-  originAr: string;
-  originEn: string;
-  infoAr: string;
-  infoEn: string;
-  highlightsAr: string[];
-  highlightsEn: string[];
-  stats: { shooting: number; technique: number; clutch: number };
-  accentFrom: string;
-  accentTo: string;
-}
-
-const LEGENDS: LegendSpotlight[] = [
-  {
-    id: 'salah',
-    image: salahImg,
-    ovr: 96,
-    number: 11,
-    position: 'RWF',
-    nameAr: 'محمد صلاح',
-    nameEn: 'Mohamed Salah',
-    titleAr: 'الملك المصري · فخر العرب',
-    titleEn: 'The Egyptian King',
-    originAr: 'مصر · ليفربول',
-    originEn: 'Egypt · Liverpool',
-    infoAr:
-      'أيقونة الكرة المصرية وأحد أسرع الأجنحة في العالم؛ يشتهر بدقة تسديداته بالقدم اليسرى وأرقامه القياسية في الدوري الإنجليزي ودوري أبطال أوروبا.',
-    infoEn:
-      'Egypt’s all-time icon and Premier League record-breaker, famed for his blistering pace, Champions League triumph, and lethal left-footed curlers.',
-    highlightsAr: [
-      'أكثر من 200 هدف بقميص ليفربول وحامل لقب دوري أبطال أوروبا 2019',
-      'الحذاء الذهبي للدوري الإنجليزي الممتاز 3 مرات',
-      'الهداف التاريخي لمصر في تصفيات كأس العالم وقائد الفراعنة',
-    ],
-    highlightsEn: [
-      '200+ Liverpool goals & 2019 UEFA Champions League winner',
-      '3x Premier League Golden Boot winner',
-      'Captain of Egypt and record scorer in World Cup qualifiers',
-    ],
-    stats: { shooting: 95, technique: 94, clutch: 97 },
-    accentFrom: '#b91c1c',
-    accentTo: '#ef4444',
-  },
-  {
-    id: 'messi',
-    image: messiImg,
-    ovr: 99,
-    number: 10,
-    position: 'AMF',
-    nameAr: 'ليونيل ميسي',
-    nameEn: 'Lionel Messi',
-    titleAr: 'البرغوث · أسطورة الأرجنتين',
-    titleEn: 'La Pulga · GOAT',
-    originAr: 'الأرجنتين · بطل العالم',
-    originEn: 'Argentina · World Champion',
-    infoAr:
-      'أكثر لاعب تتويجاً بالكرة الذهبية (8 مرات) وبطل كأس العالم 2022؛ يتميز بالمراوغة المستحيلة والركلات الدقيقة في أضيق الزوايا.',
-    infoEn:
-      'Eight-time Ballon d’Or winner and 2022 World Cup champion with unmatched close control, vision, and pinpoint finishing.',
-    highlightsAr: [
-      '8 كرات ذهبية · رقم قياسي تاريخي غير مسبوق',
-      'بطل كأس العالم 2022 وأفضل لاعب في البطولة',
-      'أكثر من 840 هدفاً رسمياً و45 لقباً جماعياً',
-    ],
-    highlightsEn: [
-      'Record 8 Ballon d’Or trophies',
-      '2022 FIFA World Cup Champion & Golden Ball winner',
-      '840+ career goals and 45 major team trophies',
-    ],
-    stats: { shooting: 97, technique: 99, clutch: 99 },
-    accentFrom: '#0284c7',
-    accentTo: '#38bdf8',
-  },
-  {
-    id: 'ronaldo',
-    image: ronaldoImg,
-    ovr: 98,
-    number: 7,
-    position: 'CF',
-    nameAr: 'كريستيانو رونالدو',
-    nameEn: 'Cristiano Ronaldo',
-    titleAr: 'الدون · صاروخ ماديرا',
-    titleEn: 'CR7 · All-Time Top Scorer',
-    originAr: 'البرتغال · بطل يورو',
-    originEn: 'Portugal · Euro Champion',
-    infoAr:
-      'الهداف التاريخي لكرة القدم الرسمية وأحد أعظم مسددي ركلات الجزاء تحت الضغط بقوة تسديد خارقة وارتقاء أسطوري في الملاعب الكبرى.',
-    infoEn:
-      'Football’s all-time leading official goalscorer, renowned for thunderous strikes, aerial power, and ice-cold penalties under pressure.',
-    highlightsAr: [
-      'أكثر من 900 هدف رسمي · الهداف التاريخي لكرة القدم',
-      '5 ألقاب دوري أبطال أوروبا و5 كرات ذهبية',
-      'قائد البرتغال المتوج ببطولة يورو 2016 ودوري الأمم',
-    ],
-    highlightsEn: [
-      '900+ official career goals — all-time world record',
-      '5 UEFA Champions League titles & 5 Ballons d’Or',
-      'Led Portugal to UEFA Euro 2016 & Nations League glory',
-    ],
-    stats: { shooting: 99, technique: 94, clutch: 99 },
-    accentFrom: '#d97706',
-    accentTo: '#f59e0b',
-  },
-  {
-    id: 'pele',
-    image: peleImg,
-    ovr: 99,
-    number: 10,
-    position: 'SS',
-    nameAr: 'بيليه',
-    nameEn: 'Pelé',
-    titleAr: 'الجوهرة السوداء · الملك',
-    titleEn: 'O Rei · The King of Football',
-    originAr: 'البرازيل · 3 بطولات عالم',
-    originEn: 'Brazil · 3x World Cup',
-    infoAr:
-      'اللاعب الوحيد في التاريخ المتوج بثلاث بطولات كأس عالم (1958، 1962، 1970)، وسجل أكثر من ألف هدف في مسيرته الساحرة مع سانتوس والبرازيل.',
-    infoEn:
-      'The only player in history to win three FIFA World Cups, netting over 1,000 goals with timeless athleticism and flair.',
-    highlightsAr: [
-      'اللاعب الوحيد المتوج بـ 3 بطولات كأس عالم في التاريخ',
-      'سجل أول هاتريك في نهائي وملحمة مونديال 1958 بعمر 17 عاماً',
-      'أسطورة نادي سانتوس وأيقونة الكرة البرازيلية الخالدة',
-    ],
-    highlightsEn: [
-      'Only player ever to win 3 FIFA World Cups',
-      'World Cup champion at age 17 in Sweden 1958',
-      'Scored over 1,000 goals for Santos and Brazil',
-    ],
-    stats: { shooting: 97, technique: 98, clutch: 99 },
-    accentFrom: '#15803d',
-    accentTo: '#eab308',
-  },
-  {
-    id: 'maradona',
-    image: maradonaImg,
-    ovr: 98,
-    number: 10,
-    position: 'AMF',
-    nameAr: 'دييغو مارادونا',
-    nameEn: 'Diego Maradona',
-    titleAr: 'ساحر التانغو الذهبي',
-    titleEn: 'El Pibe de Oro',
-    originAr: 'الأرجنتين · مونديال 86',
-    originEn: 'Argentina · Mexico 86',
-    infoAr:
-      'صاحب أعظم بطولة فردية في تاريخ كأس العالم 1986؛ جمع بين العبقرية الفطرية والشجاعة في أصعب المباريات الحاسمة مع الأرجنتين ونابولي.',
-    infoEn:
-      'Mastermind of the 1986 World Cup triumph, celebrated for fearless dribbling, vision, and unforgettable big-stage magic for Argentina and Napoli.',
-    highlightsAr: [
-      'قاد الأرجنتين للقب كأس العالم 1986 وسجل هدف القرن',
-      'صنع معجزة نابولي وقادهم لأول لقبين للدوري الإيطالي',
-      'أعظم قدم يسرى كلاسيكية في تاريخ أمريكا الجنوبية',
-    ],
-    highlightsEn: [
-      'Captained Argentina to 1986 World Cup glory & Goal of the Century',
-      'Led Napoli to historic Serie A & UEFA Cup titles',
-      'Legendary playmaker revered across generations',
-    ],
-    stats: { shooting: 95, technique: 99, clutch: 98 },
-    accentFrom: '#1d4ed8',
-    accentTo: '#60a5fa',
-  },
-  {
-    id: 'ronaldinho',
-    image: ronaldinhoImg,
-    ovr: 96,
-    number: 10,
-    position: 'LWF',
-    nameAr: 'رونالدينيو',
-    nameEn: 'Ronaldinho',
-    titleAr: 'ساحر الكرة الجميلة',
-    titleEn: 'The Magician of Joy',
-    originAr: 'البرازيل · بطل 2002',
-    originEn: 'Brazil · 2002 World Cup',
-    infoAr:
-      'أمتع جماهير العالم بمهاراته الخيالية وابتسامته الدائمة؛ فاز بالكرة الذهبية 2005 وحول كرة القدم مع برشلونة والسيليساو إلى لوحة فنية.',
-    infoEn:
-      '2005 Ballon d’Or winner whose dazzling no-look passes, elastico skills, and infectious smile defined Joga Bonito.',
-    highlightsAr: [
-      'بطل كأس العالم 2002 مع البرازيل ودوري الأبطال 2006 مع برشلونة',
-      'متوج بالكرة الذهبية 2005 وأفضل لاعب في العالم مرتين',
-      'صفق له ملعب سانتياغو برنابيو إجلالاً لمهارته الساحرة',
-    ],
-    highlightsEn: [
-      '2002 World Cup & 2006 Champions League winner',
-      '2005 Ballon d’Or & 2x FIFA World Player of the Year',
-      'Earned a standing ovation at the Santiago Bernabéu',
-    ],
-    stats: { shooting: 93, technique: 99, clutch: 94 },
-    accentFrom: '#7c3aed',
-    accentTo: '#facc15',
-  },
-  {
-    id: 'neymar',
-    image: neymarImg,
-    ovr: 95,
-    number: 10,
-    position: 'LWF',
-    nameAr: 'نيمار جونيور',
-    nameEn: 'Neymar Jr',
-    titleAr: 'أمير السامبا والمهارة',
-    titleEn: 'Prince of Samba',
-    originAr: 'البرازيل · الهداف التاريخي',
-    originEn: 'Brazil · All-Time Scorer',
-    infoAr:
-      'الهداف التاريخي لمنتخب البرازيل؛ معروف بخدعته الشهيرة قبل تسديد ركلات الجزاء وقدرته المذهلة على إرباك الحراس وتجاوز المدافعين.',
-    infoEn:
-      'Brazil’s all-time top scorer, famous for his signature stutter-step penalty technique and mesmerizing one-on-one dribbling.',
-    highlightsAr: [
-      'الهداف التاريخي لمنتخب البرازيل متخطياً رقم بيليه',
-      'حامل ذهبية أولمبياد ريو 2016 بتسجيل الركلة الحاسمة',
-      'بطل دوري أبطال أوروبا 2015 الثلاثية التاريخية',
-    ],
-    highlightsEn: [
-      'Brazil’s all-time leading international goalscorer',
-      'Scored the winning penalty for Rio 2016 Olympic Gold',
-      '2015 UEFA Champions League & treble winner',
-    ],
-    stats: { shooting: 93, technique: 98, clutch: 95 },
-    accentFrom: '#0f766e',
-    accentTo: '#22d3ee',
-  },
-];
-
 export const MainMenu: React.FC<MainMenuProps> = ({
   saveData,
   onStartGame,
   onOpenTournaments,
+  onOpenManagerMode,
   onOpenLocker,
   onOpenTraining,
   onOpenStandings,
@@ -323,7 +84,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const [selectedLegendIdx, setSelectedLegendIdx] = useState<number | null>(null);
   const [newsIdx, setNewsIdx] = useState(0);
   const [newsModalOpen, setNewsModalOpen] = useState(false);
+  const [newsFade, setNewsFade] = useState<'idle' | 'out' | 'in'>('idle');
   const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const openNewsWithFade = () => {
+    setNewsFade('out');
+    window.setTimeout(() => {
+      setNewsModalOpen(true);
+      setNewsFade('in');
+      window.setTimeout(() => setNewsFade('idle'), 500);
+    }, 500);
+  };
+
+  const closeNewsWithFade = () => {
+    setNewsFade('out');
+    window.setTimeout(() => {
+      setNewsModalOpen(false);
+      setNewsFade('in');
+      window.setTimeout(() => setNewsFade('idle'), 500);
+    }, 500);
+  };
 
   const lang: Language = saveData.language;
   const t = TEXT[lang];
@@ -427,16 +207,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         paddingBottom: 'max(0.45rem, env(safe-area-inset-bottom))',
       }}
     >
-      {/* Subtle Stadium Spotlights & Diagonal Blue Energy Glow */}
+      {/* FLOODLIT STADIUM PLAY AREA BACKDROP (Turf Lines + Stadium Spotlights) */}
       <div
-        className="pointer-events-none absolute inset-0 opacity-70"
+        className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(circle at 50% 34%, rgba(34, 211, 238, 0.22), transparent 58%), radial-gradient(circle at 18% 82%, rgba(56, 189, 248, 0.14), transparent 45%), radial-gradient(circle at 86% 80%, rgba(234, 179, 8, 0.12), transparent 45%)',
+            'radial-gradient(circle at 50% 42%, rgba(16, 185, 129, 0.22), transparent 58%), radial-gradient(circle at 18% 76%, rgba(56, 189, 248, 0.14), transparent 45%), radial-gradient(circle at 86% 76%, rgba(234, 179, 8, 0.12), transparent 45%)',
         }}
       />
+      <div
+        className="pointer-events-none absolute inset-x-4 top-[14%] bottom-[22%] rounded-2xl border border-emerald-400/20 opacity-45"
+        style={{
+          backgroundImage:
+            'repeating-linear-gradient(90deg, rgba(16, 185, 129, 0.08) 0 48px, rgba(6, 78, 59, 0.06) 48px 96px)',
+        }}
+      >
+        <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/20" />
+        <div className="absolute top-1/2 left-1/2 h-28 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/20" />
+      </div>
 
-      {/* TOP STATUS BAR: Coins, OVR, Install, Sound & Settings (matches Screenshot #2) */}
+      {/* TOP STATUS BAR: Coins, OVR, Nav, Install, Sound & Settings (NO Tournaments / Trophy) */}
       <header className="relative z-10 flex items-center justify-between gap-2">
         {/* Left Status Cluster: Brand + Currency Pills */}
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
@@ -455,17 +245,16 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
 
           <div className="flex min-w-0 items-center gap-1.5">
-            <Trophy className="h-4 w-4 shrink-0 text-[#d4af37]" />
             <h1 className="truncate text-xs font-black tracking-tight text-white sm:text-sm">
               {t.title}
             </h1>
           </div>
         </div>
 
-        {/* Center Segmented Nav Strip (Strict Max 5 Main Sections) */}
+        {/* Center Segmented Nav Strip */}
         <nav
           aria-label="Main Navigation"
-          className="hidden items-center gap-1 rounded-full border border-white/15 bg-white/10 p-1 md:flex"
+          className="flex items-center gap-1 overflow-x-auto rounded-full border border-white/15 bg-white/10 p-1"
         >
           <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-black text-[#040924] shadow whitespace-nowrap">
             {t.navHome}
@@ -499,31 +288,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             onClick={() => {
               soundEngine.unlock();
               soundEngine.playClick();
-              onStartDailyAttempt();
+              onOpenManagerMode();
             }}
-            className={`relative flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold transition whitespace-nowrap ${
-              dailyUsed
-                ? 'text-slate-400 hover:bg-white/10'
-                : 'text-[#facc15] hover:bg-white/10'
-            }`}
+            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-white/10 transition whitespace-nowrap"
           >
-            <CalendarCheck className="h-3.5 w-3.5 text-[#facc15]" />
-            <span>{t.navDailyAttempt}</span>
-            {!dailyUsed && (
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.unlock();
-              soundEngine.playClick();
-              onOpenLocker();
-            }}
-            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-white/10 transition whitespace-nowrap"
-          >
-            <Shield className="h-3.5 w-3.5 text-rose-400" />
-            <span>{t.navMyTeam}</span>
+            <Briefcase className="h-3.5 w-3.5 text-[#facc15]" />
+            <span>{t.navManagerMode}</span>
           </button>
         </nav>
 
@@ -573,57 +343,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </button>
         </div>
       </header>
-
-      {/* Compact 5-Section Nav Strip on Small Landscape Screens */}
-      <div className="relative z-10 mt-1 flex flex-wrap items-center justify-center gap-1 md:hidden">
-        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-black text-[#040924]">
-          {t.navHome}
-        </span>
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.playClick();
-            onOpenStandings();
-          }}
-          className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-200"
-        >
-          {t.navStandings}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.playClick();
-            onOpenFreeKicksTraining();
-          }}
-          className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-emerald-300"
-        >
-          {t.navFreeKicksTraining}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.playClick();
-            onStartDailyAttempt();
-          }}
-          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-            dailyUsed
-              ? 'bg-white/5 text-slate-400'
-              : 'bg-amber-400/20 text-[#facc15]'
-          }`}
-        >
-          {t.navDailyAttempt}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.playClick();
-            onOpenLocker();
-          }}
-          className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-rose-200"
-        >
-          {t.navMyTeam}
-        </button>
-      </div>
 
       {/* CENTER GRADUALLY SLIDING LEGEND SPOTLIGHT TRACK (7 Individual Players + Rich Bio Info) */}
       <section
@@ -887,7 +606,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             onClick={() => {
               soundEngine.unlock();
               soundEngine.playClick();
-              setNewsModalOpen(true);
+              openNewsWithFade();
             }}
             className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
           >
@@ -944,7 +663,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               {t.missionsTab}
             </span>
             <span className="hidden truncate text-[10px] font-semibold text-slate-300 tabular-nums sm:block">
-              🏆 {saveData.trophies?.length ?? 0} · {saveData.totalGoals} {t.goals}
+              {saveData.matchesWon} {t.wins} · {saveData.totalGoals} {t.goals}
             </span>
           </button>
 
@@ -1015,7 +734,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </span>
           </button>
 
-          {/* 5. Physical Bottom-Right: Pre-Match Info Badge RIGHT ABOVE Tournaments/Match Entry */}
+          {/* 5. Physical Bottom-Right: Pre-Match Info Badge RIGHT ABOVE Direct Start Match */}
           <div className="relative flex flex-col items-stretch">
             <button
               type="button"
@@ -1052,19 +771,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               onClick={() => {
                 soundEngine.unlock();
                 soundEngine.playClick();
-                onOpenTournaments();
+                onStartGame('shootout');
               }}
               className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
             >
               <div className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] shadow-[0_8px_22px_rgba(34,211,238,0.38)] transition group-hover:brightness-110 sm:h-13">
-                <Trophy className="h-4 w-4 text-[#fef08a] sm:h-5 sm:w-5" />
-                <Play className="h-4 w-4 fill-white text-white sm:h-5 sm:w-5" />
+                <Play className="h-5 w-5 fill-white text-white sm:h-6 sm:w-6" />
               </div>
               <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
-                {t.navTournaments}
+                {t.startMatchBtn}
               </span>
               <span className="hidden truncate text-[10px] font-semibold text-cyan-200/85 sm:block">
-                {lang === 'ar' ? '4 بطولات رسمية' : '4 Competitions'}
+                {activeClub && nextOpponentClub
+                  ? `${lang === 'ar' ? activeClub.shortAr : activeClub.shortEn} VS ${
+                      lang === 'ar' ? nextOpponentClub.shortAr : nextOpponentClub.shortEn
+                    }`
+                  : t.playShootout}
               </span>
             </button>
           </div>
@@ -1083,65 +805,98 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         </div>
       </footer>
 
-      {/* END-OF-SEASON NEWS MODAL */}
+      {/* END-OF-SEASON NEWS FULLSCREEN PAGE */}
       {newsModalOpen && (
         <div
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
-          className="fixed inset-0 z-[72] flex items-center justify-center bg-black/85 p-3 sm:p-5"
+          className="fixed inset-0 z-[72] flex h-full w-full flex-col overflow-hidden bg-gradient-to-b from-[#04091a] via-[#091228] to-[#040711]"
         >
-          <div className="w-full max-w-2xl rounded-2xl border border-[#d4af37]/45 bg-[#0a1226] p-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div className="flex items-center gap-2">
-                <Newspaper className="h-5 w-5 text-[#f3d26b]" />
-                <h3 className="text-base font-black text-white">
-                  {t.endSeasonNewsTitle}
-                </h3>
-              </div>
+          <div className="flex shrink-0 items-center justify-between border-b border-[#d4af37]/35 bg-[#081022]/95 px-4 py-3">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => {
                   soundEngine.playClick();
-                  setNewsModalOpen(false);
+                  closeNewsWithFade();
                 }}
-                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+                className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-black text-white hover:bg-white/20 transition"
               >
-                <X className="h-4 w-4" />
+                {lang === 'ar' ? (
+                  <ArrowRight className="h-4 w-4 text-[#f3d26b]" />
+                ) : (
+                  <ArrowLeft className="h-4 w-4 text-[#f3d26b]" />
+                )}
+                <span>{t.back}</span>
               </button>
+              <div className="flex items-center gap-2">
+                <Newspaper className="h-5 w-5 text-[#f3d26b]" />
+                <h3 className="text-base font-black text-white sm:text-lg">
+                  {t.endSeasonNewsTitle}
+                </h3>
+              </div>
             </div>
-            <div className="mt-3 space-y-2.5 max-h-[60vh] overflow-y-auto">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setNewsModalOpen(false);
+                onOpenStandings();
+              }}
+              className="rounded-xl bg-[#d4af37] px-4 py-2 text-xs font-black text-[#040924] hover:bg-[#f0cd5e]"
+            >
+              {t.viewStandings}
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-4 pb-16 sm:p-6 sm:pb-16">
+            <div className="mx-auto max-w-4xl space-y-3">
               {endSeasonNews.map((item) => (
                 <div
                   key={item.id}
-                  className="flex items-start gap-2.5 rounded-xl border border-white/10 bg-white/[0.04] p-3"
+                  className="flex items-start gap-3 rounded-2xl border border-white/12 bg-white/[0.04] p-4"
                 >
                   <span
-                    className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full"
+                    className="mt-1.5 h-3 w-3 shrink-0 rounded-full"
                     style={{ backgroundColor: item.accentColor }}
                   />
                   <div className="min-w-0 flex-1">
-                    <span className="inline-block rounded bg-white/10 px-2 py-0.5 text-[10px] font-black text-cyan-200">
+                    <span className="inline-block rounded-md bg-white/10 px-2.5 py-0.5 text-[11px] font-black text-cyan-200">
                       {lang === 'ar' ? item.tagAr : item.tagEn}
                     </span>
-                    <p className="mt-1 text-xs font-bold leading-relaxed text-slate-100">
+                    <p className="mt-1.5 text-sm font-bold leading-relaxed text-slate-100">
                       {lang === 'ar' ? item.headlineAr : item.headlineEn}
                     </p>
                   </div>
                 </div>
               ))}
             </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setNewsModalOpen(false);
-                  onOpenStandings();
-                }}
-                className="rounded-xl bg-[#d4af37] px-4 py-2 text-xs font-black text-[#040924] hover:bg-[#f0cd5e]"
-              >
-                {t.viewStandings}
-              </button>
-            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              closeNewsWithFade();
+            }}
+            className="fixed bottom-3 left-3 z-[80] flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/60 bg-gradient-to-r from-emerald-500 to-green-600 px-4 py-1.5 text-xs font-black text-white shadow-[0_6px_22px_rgba(16,185,129,0.5)] hover:brightness-110 active:scale-95"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>{t.back}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Smooth Gradual Black Fade for Season News Navigation */}
+      {newsFade !== 'idle' && (
+        <div
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className={`pointer-events-none fixed inset-0 z-[135] flex items-center justify-center bg-gradient-to-b from-black via-[#02050d] to-black transition-opacity duration-500 ${
+            newsFade === 'out' ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <div className="rounded-2xl border border-[#d4af37]/65 bg-[#091224]/95 px-6 py-3.5 text-sm font-black text-[#f3d26b] shadow-2xl">
+            {lang === 'ar'
+              ? `سيتم نقلك إلى ${t.endSeasonNewsShort}...`
+              : `Taking you to ${t.endSeasonNewsShort}...`}
           </div>
         </div>
       )}
@@ -1307,7 +1062,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 {/* Career Highlights */}
                 <div className="mt-3.5">
                   <div className="mb-1.5 flex items-center gap-1.5 text-xs font-black text-[#f3d26b]">
-                    <Trophy className="h-3.5 w-3.5" />
+                    <Award className="h-3.5 w-3.5" />
                     <span>{t.careerHighlightsLabel}</span>
                   </div>
                   <ul className="space-y-1.5">

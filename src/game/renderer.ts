@@ -705,6 +705,10 @@ function drawPreselectedDiveCue(
       tx = -2.65;
       ty = 1.65;
       break;
+    case 'left-mid':
+      tx = -2.7;
+      ty = 1.05;
+      break;
     case 'left-low':
       tx = -2.7;
       ty = 0.5;
@@ -716,6 +720,10 @@ function drawPreselectedDiveCue(
     case 'right-low':
       tx = 2.7;
       ty = 0.5;
+      break;
+    case 'right-mid':
+      tx = 2.7;
+      ty = 1.05;
       break;
     case 'right-high':
       tx = 2.65;

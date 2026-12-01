@@ -13,7 +13,6 @@ import {
   Trophy,
 } from 'lucide-react';
 import {
-  BALLS,
   FREE_KICK_LEVELS,
   TEXT,
 } from '../data/customization';
@@ -30,7 +29,6 @@ interface FreeKickTrainingModalProps {
   saveData: SaveData;
   onClose: () => void;
   onLaunchChallenge: (mode: GameMode, config?: ChallengeLaunchConfig) => void;
-  onBuyOrEquipBall: (ballId: string) => void;
 }
 
 export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
@@ -38,14 +36,27 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
   saveData,
   onClose,
   onLaunchChallenge,
-  onBuyOrEquipBall,
 }) => {
-  const [tab, setTab] = useState<'freekicks' | 'drills'>('freekicks');
+  const [tab, setTab] = useState<'freekicks' | 'drills' | 'free_place'>('freekicks');
+  const [freeSpotX, setFreeSpotX] = useState<number>(-4.5);
+  const [freeDistZ, setFreeDistZ] = useState<number>(18.5);
+  const [freeHasWall, setFreeHasWall] = useState<boolean>(true);
+  const [freeKicksTotal, setFreeKicksTotal] = useState<number>(3);
   const t = TEXT[lang];
 
+  const handlePitchPick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const nx = Math.max(0.06, Math.min(0.94, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.18, Math.min(0.94, (e.clientY - rect.top) / rect.height));
+    const xMeters = Number(((nx - 0.5) * 24).toFixed(1));
+    const zMeters = Number((10.5 + ny * 20).toFixed(1));
+    setFreeSpotX(xMeters);
+    setFreeDistZ(zMeters);
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-3">
-      <div className="flex h-full max-h-[490px] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#d4af37]/40 bg-[#0c1018] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex h-full w-full flex-col overflow-hidden bg-[#080d18]">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-[#0c1018]">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
@@ -93,6 +104,21 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
               type="button"
               onClick={() => {
                 soundEngine.playClick();
+                setTab('free_place');
+              }}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                tab === 'free_place'
+                  ? 'bg-emerald-400 text-[#07080b]'
+                  : 'text-emerald-300 hover:text-white'
+              }`}
+            >
+              <Target className="h-3.5 w-3.5" />
+              <span>{t.freeKickFreePlaceBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
                 setTab('drills');
               }}
               className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition whitespace-nowrap ${
@@ -108,7 +134,164 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        <div className="flex-1 overflow-y-auto p-3.5 pb-16 space-y-3.5">
+          {tab === 'free_place' && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1.4fr_1fr] items-stretch">
+              {/* Interactive Half-Pitch Spot Picker */}
+              <div
+                onClick={handlePitchPick}
+                className="relative min-h-[250px] cursor-crosshair overflow-hidden rounded-xl border-2 border-emerald-400/50 bg-gradient-to-b from-emerald-950 via-emerald-900 to-emerald-950 select-none shadow-inner"
+              >
+                {/* Goal */}
+                <div className="absolute top-2 left-1/2 h-4 w-28 -translate-x-1/2 border-2 border-white/85 border-t-0 bg-white/10" />
+                {/* 18-yard box */}
+                <div className="absolute top-2 left-1/2 h-24 w-64 -translate-x-1/2 border-2 border-white/50 border-t-0" />
+                {/* 6-yard box */}
+                <div className="absolute top-2 left-1/2 h-10 w-36 -translate-x-1/2 border-2 border-white/50 border-t-0" />
+                {/* Penalty Spot */}
+                <div className="absolute top-16 left-1/2 h-1.5 w-1.5 -translate-x-1/2 rounded-full bg-white/80" />
+
+                {/* Defender Wall preview */}
+                {freeHasWall && (
+                  <div
+                    className="pointer-events-none absolute flex -translate-x-1/2 -translate-y-1/2 gap-1"
+                    style={{
+                      left: `${((freeSpotX * 0.55) / 24 + 0.5) * 100}%`,
+                      top: `${Math.max(12, ((freeDistZ * 0.54 - 10.5) / 20) * 100)}%`,
+                    }}
+                  >
+                    {[0, 1, 2, 3].map((i) => (
+                      <div
+                        key={i}
+                        className="h-3.5 w-3.5 rounded-full border border-white bg-rose-500 shadow"
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {/* Placed Ball Marker */}
+                <div
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
+                  style={{
+                    left: `${(freeSpotX / 24 + 0.5) * 100}%`,
+                    top: `${((freeDistZ - 10.5) / 20) * 100}%`,
+                  }}
+                >
+                  <div className="h-5 w-5 rounded-full border-2 border-[#facc15] bg-white shadow-[0_0_14px_rgba(250,204,21,0.9)]" />
+                  <span className="mt-1 rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-black text-[#facc15] tabular-nums">
+                    {freeDistZ}m · {freeSpotX >= 0 ? `+${freeSpotX}m` : `${freeSpotX}m`}
+                  </span>
+                </div>
+
+                <div className="pointer-events-none absolute bottom-2 inset-x-0 text-center text-[11px] font-bold text-emerald-100/90">
+                  {lang === 'ar'
+                    ? 'اضغط في أي مكان بالملعب لوضع الكرة'
+                    : 'Tap anywhere on the pitch to place the ball'}
+                </div>
+              </div>
+
+              {/* Controls Panel */}
+              <div className="flex flex-col justify-between rounded-xl border border-white/15 bg-white/[0.03] p-3.5 space-y-3">
+                <div className="space-y-3">
+                  <div>
+                    <div className="text-xs font-black text-[#f3d26b]">
+                      {lang === 'ar' ? 'إعدادات التدريب الحر' : 'Free Training Setup'}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-300">
+                      {lang === 'ar'
+                        ? `المسافة: ${freeDistZ} متر · الانحراف: ${freeSpotX} متر`
+                        : `Distance: ${freeDistZ}m · Offset: ${freeSpotX}m`}
+                    </div>
+                  </div>
+
+                  {/* Wall Toggle */}
+                  <div>
+                    <div className="mb-1 text-[11px] font-bold text-slate-300">
+                      {lang === 'ar' ? 'الحائط البشري (4 مدافعين)' : 'Defensive Wall (4 Players)'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playClick();
+                          setFreeHasWall(true);
+                        }}
+                        className={`rounded-lg py-2 text-xs font-black border transition ${
+                          freeHasWall
+                            ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                            : 'border-white/10 bg-white/5 text-slate-400'
+                        }`}
+                      >
+                        {lang === 'ar' ? 'مع حائط بشري' : 'With Wall'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playClick();
+                          setFreeHasWall(false);
+                        }}
+                        className={`rounded-lg py-2 text-xs font-black border transition ${
+                          !freeHasWall
+                            ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+                            : 'border-white/10 bg-white/5 text-slate-400'
+                        }`}
+                      >
+                        {t.wallOffLabel}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Kicks Count */}
+                  <div>
+                    <div className="mb-1 text-[11px] font-bold text-slate-300">
+                      {lang === 'ar' ? 'عدد الكرات' : 'Number of Kicks'}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {[1, 3, 5].map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => {
+                            soundEngine.playClick();
+                            setFreeKicksTotal(cnt);
+                          }}
+                          className={`rounded-lg py-2 text-xs font-black border tabular-nums transition ${
+                            freeKicksTotal === cnt
+                              ? 'border-[#d4af37] bg-[#d4af37]/25 text-[#f3d26b]'
+                              : 'border-white/10 bg-white/5 text-slate-300'
+                          }`}
+                        >
+                          {cnt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onLaunchChallenge('freekick', {
+                      freeKick: {
+                        level: saveData.freeKickLevel || 1,
+                        distanceZ: freeDistZ,
+                        offsetX: freeSpotX,
+                        hasWall: freeHasWall,
+                        kicksTotal: freeKicksTotal,
+                        isCustom: true,
+                      },
+                    });
+                  }}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-400 text-sm font-black text-[#07080b] shadow-lg hover:bg-emerald-300 active:scale-95 transition"
+                >
+                  <Check className="h-4 w-4" />
+                  <span>{t.freeKickDoneBtn}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {tab === 'freekicks' && (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {FREE_KICK_LEVELS.map((lvl) => {
@@ -129,7 +312,13 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
                           Lv.{lvl.level} · {Math.round(lvl.distanceZ)}m
                         </span>
                         <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-black text-sky-300">
-                          {lang === 'ar' ? 'انفراد فردي' : 'Solo Midfield'}
+                          {lvl.hasWall
+                            ? lang === 'ar'
+                              ? 'حائط بشري'
+                              : 'Wall'
+                            : lang === 'ar'
+                            ? 'مفتوح'
+                            : 'Open'}
                         </span>
                       </div>
 
@@ -266,55 +455,19 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
               </div>
             </div>
           )}
-
-          {/* Compact Match Ball Customizer inside Training Hub */}
-          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-            <div className="mb-2 text-xs font-black text-[#f3d26b]">
-              {t.matchBallsCustomize}
-            </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {BALLS.map((ball) => {
-                const unlocked = saveData.unlockedBalls.includes(ball.id);
-                const selected = saveData.selectedBallId === ball.id;
-                const canAfford = saveData.coins >= ball.price;
-                return (
-                  <button
-                    key={ball.id}
-                    type="button"
-                    disabled={!unlocked && !canAfford}
-                    onClick={() => onBuyOrEquipBall(ball.id)}
-                    className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs font-bold transition ${
-                      selected
-                        ? 'border-[#d4af37] bg-[#d4af37]/20 text-white'
-                        : unlocked
-                        ? 'border-white/15 bg-black/40 text-slate-200 hover:bg-white/10'
-                        : canAfford
-                        ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200 hover:bg-emerald-900/50'
-                        : 'cursor-not-allowed border-white/5 bg-white/[0.02] text-slate-500'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 truncate">
-                      <span
-                        className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/50"
-                        style={{ backgroundColor: ball.baseColor }}
-                      />
-                      <span className="truncate">
-                        {lang === 'ar' ? ball.nameAr : ball.nameEn}
-                      </span>
-                    </span>
-                    <span className="shrink-0 text-[10px] font-black tabular-nums">
-                      {selected
-                        ? '✓'
-                        : unlocked
-                        ? t.equip
-                        : `${ball.price}`}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundEngine.playClick();
+            onClose();
+          }}
+          className="fixed bottom-3 left-3 z-[60] flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/60 bg-gradient-to-r from-emerald-500 to-green-600 px-4 py-1.5 text-xs font-black text-white shadow-[0_6px_22px_rgba(16,185,129,0.5)] hover:brightness-110 active:scale-95"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>{t.back}</span>
+        </button>
       </div>
     </div>
   );

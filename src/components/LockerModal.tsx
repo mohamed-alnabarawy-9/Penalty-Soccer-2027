@@ -23,7 +23,6 @@ import {
 } from 'lucide-react';
 import {
   ACHIEVEMENTS,
-  BALLS,
   computeTakerLineup,
   EGYPTIAN_CLUBS,
   getEffectiveOverall,
@@ -53,6 +52,7 @@ interface LockerModalProps {
   lang: Language;
   saveData: SaveData;
   initialTab?: LockerTab;
+  isolatedMode?: boolean;
   onClose: () => void;
   onEquipClub: (clubId: string) => void;
   onAcceptTransferOffer: (clubId: string) => void;
@@ -60,7 +60,6 @@ interface LockerModalProps {
   onUpgradeStamina: () => void;
   onRecoverFitness: () => void;
   onTreatInjury: () => void;
-  onBuyOrEquipBall: (ballId: string) => void;
   onStartNewSeason: () => void;
   onClaimAchievement: (id: string) => void;
   onClaimAllAchievements: () => void;
@@ -75,6 +74,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
   lang,
   saveData,
   initialTab = 'clubs',
+  isolatedMode = true,
   onClose,
   onEquipClub,
   onAcceptTransferOffer,
@@ -82,7 +82,6 @@ export const LockerModal: React.FC<LockerModalProps> = ({
   onUpgradeStamina,
   onRecoverFitness,
   onTreatInjury,
-  onBuyOrEquipBall,
   onStartNewSeason,
   onClaimAchievement,
   onClaimAllAchievements,
@@ -248,8 +247,8 @@ export const LockerModal: React.FC<LockerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-3">
-      <div className="flex h-full max-h-[480px] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#d4af37]/35 bg-[#0c1018] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex h-full w-full flex-col overflow-hidden bg-[#080d18]">
+      <div className="flex h-full w-full flex-col overflow-hidden bg-[#0c1018]">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
@@ -283,85 +282,95 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-white/5 p-1">
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playClick();
-                setTab('training');
-              }}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                tab === 'training'
-                  ? 'bg-[#d4af37] text-[#07080b]'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Dumbbell className="h-3.5 w-3.5" />
-              <span>{t.trainingTab}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playClick();
-                setTab('clubs');
-              }}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                tab === 'clubs'
-                  ? 'bg-[#d4af37] text-[#07080b]'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Crown className="h-3.5 w-3.5" />
-              <span>{t.clubsTab}</span>
-              {transferOffers.length > 0 && (
-                <span className="ms-0.5 rounded-full bg-emerald-500 px-1.5 text-[10px] font-black text-[#07080b]">
-                  {transferOffers.length}
-                </span>
+          {(!isolatedMode || tab === 'training' || tab === 'clubs') && (
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-white/5 p-1">
+              {(!isolatedMode || tab === 'training' || tab === 'clubs') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setTab('training');
+                  }}
+                  className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                    tab === 'training'
+                      ? 'bg-[#d4af37] text-[#07080b]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Dumbbell className="h-3.5 w-3.5" />
+                  <span>{t.trainingTab}</span>
+                </button>
               )}
-            </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playClick();
-                setTab('standings');
-              }}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                tab === 'standings'
-                  ? 'bg-[#d4af37] text-[#07080b]'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <ListOrdered className="h-3.5 w-3.5" />
-              <span>{t.standingsTab}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playClick();
-                setTab('achievements');
-              }}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
-                tab === 'achievements'
-                  ? 'bg-[#d4af37] text-[#07080b]'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Trophy className="h-3.5 w-3.5" />
-              <span>{t.missionsTab}</span>
-              {unclaimedAchCount > 0 && (
-                <span className="ms-0.5 rounded-full bg-red-600 px-1.5 text-[10px] font-black text-white tabular-nums">
-                  {unclaimedAchCount}
-                </span>
+              {(!isolatedMode || tab === 'training' || tab === 'clubs') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setTab('clubs');
+                  }}
+                  className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                    tab === 'clubs'
+                      ? 'bg-[#d4af37] text-[#07080b]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Crown className="h-3.5 w-3.5" />
+                  <span>{t.clubsTab}</span>
+                  {transferOffers.length > 0 && (
+                    <span className="ms-0.5 rounded-full bg-emerald-500 px-1.5 text-[10px] font-black text-[#07080b]">
+                      {transferOffers.length}
+                    </span>
+                  )}
+                </button>
               )}
-            </button>
-          </div>
+
+              {!isolatedMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setTab('standings');
+                  }}
+                  className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                    tab === 'standings'
+                      ? 'bg-[#d4af37] text-[#07080b]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <ListOrdered className="h-3.5 w-3.5" />
+                  <span>{t.standingsTab}</span>
+                </button>
+              )}
+
+              {!isolatedMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setTab('achievements');
+                  }}
+                  className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-bold transition whitespace-nowrap ${
+                    tab === 'achievements'
+                      ? 'bg-[#d4af37] text-[#07080b]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Trophy className="h-3.5 w-3.5" />
+                  <span>{t.missionsTab}</span>
+                  {unclaimedAchCount > 0 && (
+                    <span className="ms-0.5 rounded-full bg-red-600 px-1.5 text-[10px] font-black text-white tabular-nums">
+                      {unclaimedAchCount}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-3.5">
+        <div className="flex-1 overflow-y-auto p-3.5 pb-16">
           {/* TRAINING, FITNESS & 5-TAKER ORDER TAB */}
           {tab === 'training' && (
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
@@ -674,50 +683,6 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                     </div>
                   ))}
                 </div>
-
-                {/* Compact Match Ball Selector inside Training & Locker */}
-                <div className="mt-3 border-t border-white/10 pt-2.5">
-                  <div className="mb-1.5 text-[11px] font-extrabold text-[#f3d26b]">
-                    {t.matchBallsCustomize}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {BALLS.map((ball) => {
-                      const unlocked = saveData.unlockedBalls.includes(ball.id);
-                      const selected = saveData.selectedBallId === ball.id;
-                      const canAfford = saveData.coins >= ball.price;
-                      return (
-                        <button
-                          key={ball.id}
-                          type="button"
-                          disabled={!unlocked && !canAfford}
-                          onClick={() => onBuyOrEquipBall(ball.id)}
-                          className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-bold transition ${
-                            selected
-                              ? 'border-[#d4af37] bg-[#d4af37]/20 text-white'
-                              : unlocked
-                              ? 'border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/10'
-                              : canAfford
-                              ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200 hover:bg-emerald-900/50'
-                              : 'cursor-not-allowed border-white/5 bg-white/[0.02] text-slate-500'
-                          }`}
-                        >
-                          <span className="flex items-center gap-1.5 truncate">
-                            <span
-                              className="h-3 w-3 shrink-0 rounded-full border border-white/50"
-                              style={{ backgroundColor: ball.baseColor }}
-                            />
-                            <span className="truncate">
-                              {lang === 'ar' ? ball.nameAr : ball.nameEn}
-                            </span>
-                          </span>
-                          <span className="shrink-0 text-[10px] font-black tabular-nums">
-                            {selected ? '✓' : unlocked ? t.equip : ball.price}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
               </div>
             </div>
           )}
@@ -876,50 +841,52 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                 </div>
               </div>
 
-              {/* Egypt Cup Knockout Card */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d4af37]/45 bg-gradient-to-r from-[#d4af37]/15 via-black/35 to-transparent px-3.5 py-2.5">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#d4af37] text-[#07080b]">
-                    <Trophy className="h-4 w-4" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 text-xs font-black text-[#f3d26b]">
-                      <span>{t.egyptCupBadge}</span>
-                      <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-white">
-                        {cupRound === 'qf'
-                          ? t.cupQfLabel
-                          : cupRound === 'sf'
-                          ? t.cupSfLabel
-                          : cupRound === 'final'
-                          ? t.cupFinalLabel
-                          : cupRound === 'won'
-                          ? t.cupChampionLabel
-                          : t.cupEliminatedLabel}
-                      </span>
+              {/* Egypt Cup Knockout Card (hidden when Standings is isolated) */}
+              {!isolatedMode && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d4af37]/45 bg-gradient-to-r from-[#d4af37]/15 via-black/35 to-transparent px-3.5 py-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#d4af37] text-[#07080b]">
+                      <Trophy className="h-4 w-4" />
                     </div>
-                    <div className="text-[11px] font-semibold text-slate-300">
-                      {cupActive && cupOpponent
-                        ? `${t.nextMatchVs}: ${
-                            lang === 'ar' ? cupOpponent.nameAr : cupOpponent.nameEn
-                          } (${cupOpponent.rating})`
-                        : t.cupMatchDesc}
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-black text-[#f3d26b]">
+                        <span>{t.egyptCupBadge}</span>
+                        <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-white">
+                          {cupRound === 'qf'
+                            ? t.cupQfLabel
+                            : cupRound === 'sf'
+                            ? t.cupSfLabel
+                            : cupRound === 'final'
+                            ? t.cupFinalLabel
+                            : cupRound === 'won'
+                            ? t.cupChampionLabel
+                            : t.cupEliminatedLabel}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-semibold text-slate-300">
+                        {cupActive && cupOpponent
+                          ? `${t.nextMatchVs}: ${
+                              lang === 'ar' ? cupOpponent.nameAr : cupOpponent.nameEn
+                            } (${cupOpponent.rating})`
+                          : t.cupMatchDesc}
+                      </div>
                     </div>
                   </div>
+                  {cupActive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playClick();
+                        onPlayCupMatch();
+                      }}
+                      className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#d4af37] px-3.5 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] active:scale-95 transition"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      <span>{t.startPlayingNow}</span>
+                    </button>
+                  )}
                 </div>
-                {cupActive && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      onPlayCupMatch();
-                    }}
-                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#d4af37] px-3.5 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] active:scale-95 transition"
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                    <span>{t.startPlayingNow}</span>
-                  </button>
-                )}
-              </div>
+              )}
 
               {seasonDone && saveData.league.pendingSeasonReward && (() => {
                 const reward = saveData.league.pendingSeasonReward;
@@ -984,7 +951,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                             <span>{t.viewPodiumBtn}</span>
                           </button>
                         )}
-                        {transferOffers.length > 0 && (
+                        {!isolatedMode && transferOffers.length > 0 && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1534,6 +1501,18 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundEngine.playClick();
+            onClose();
+          }}
+          className="fixed bottom-3 left-3 z-[60] flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/60 bg-gradient-to-r from-emerald-500 to-green-600 px-4 py-1.5 text-xs font-black text-white shadow-[0_6px_22px_rgba(16,185,129,0.5)] hover:brightness-110 active:scale-95"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>{t.back}</span>
+        </button>
       </div>
     </div>
   );

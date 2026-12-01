@@ -13,14 +13,15 @@ import { InteractiveTutorialModal } from './components/InteractiveTutorialModal'
 import { JerseyNameModal } from './components/JerseyNameModal';
 import { LockerModal, LockerTab } from './components/LockerModal';
 import { MainMenu } from './components/MainMenu';
+import { ManagerModeView } from './components/ManagerModeView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { SeasonPodiumModal } from './components/SeasonPodiumModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { SplashScreen } from './components/SplashScreen';
+import { TournamentsModal } from './components/TournamentsModal';
 import { TransferCeremonyModal } from './components/TransferCeremonyModal';
 import {
   ACHIEVEMENTS,
-  BALLS,
   EGYPTIAN_CLUBS,
   getFitnessRecoveryCost,
   getInjuryTreatmentCost,
@@ -42,13 +43,17 @@ import {
   TrophyRecord,
   TurnRole,
 } from './types/game';
+import { ManagerCareerState } from './types/manager';
 import {
   persistBanRecord,
   readAsyncIndexedDbBan,
 } from './utils/anticheat';
 import {
+  advanceChampionsCupMatch,
   advanceCupMatch,
+  advanceLeagueCupMatch,
   advanceLeagueMatchday,
+  advanceSuperCupMatch,
   claimAchievementReward,
   claimAllAchievementRewards,
   claimSeasonalMission,
@@ -62,9 +67,17 @@ import {
   verifyLiveStorageTamper,
   writeSaveData,
 } from './utils/storage';
+import {
+  loadManagerCareer,
+  resetManagerCareer,
+  writeManagerCareer,
+} from './utils/managerStorage';
 
 export default function App() {
   const [saveData, setSaveData] = useState<SaveData>(() => loadSaveData());
+  const [managerCareer, setManagerCareer] = useState<ManagerCareerState>(() =>
+    loadManagerCareer('ghazl-mahalla')
+  );
   const [screen, setScreen] = useState<ScreenView>('splash');
   const [activeMode, setActiveMode] = useState<GameMode>('shootout');
   const [activeChallengeConfig, setActiveChallengeConfig] =
@@ -80,13 +93,19 @@ export default function App() {
   const [toastAchId, setToastAchId] = useState<string | null>(null);
   const [dailyBlockedToast, setDailyBlockedToast] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
+  const [showTournaments, setShowTournaments] = useState(false);
+  const [showManagerMode, setShowManagerMode] = useState(false);
+  const [managerBlackFade, setManagerBlackFade] = useState<'idle' | 'out' | 'in'>('idle');
   const [showNamePrompt, setShowNamePrompt] = useState(false);
   const [pendingMatchMode, setPendingMatchMode] = useState<GameMode | null>(null);
+  const [soloBlackFade, setSoloBlackFade] = useState(false);
   const [transitionLabel, setTransitionLabel] = useState<string | null>(null);
 
   const transitionShowTimerRef = useRef<number | null>(null);
   const transitionClearTimerRef = useRef<number | null>(null);
   const matchTransferTimerRef = useRef<number | null>(null);
+  const managerTransitionTimerRef = useRef<number | null>(null);
+  const managerFadeInTimerRef = useRef<number | null>(null);
 
   const lang = saveData.language;
   const t = TEXT[lang];
@@ -102,32 +121,19 @@ export default function App() {
         transitionClearTimerRef.current = null;
       }
 
-      const startMs = performance.now();
-      let shown = false;
+      setTransitionLabel(sectionLabel);
+      setManagerBlackFade('out');
 
-      // Only show "Taking you to [section]..." if opening takes longer than 180ms
       transitionShowTimerRef.current = window.setTimeout(() => {
-        shown = true;
-        setTransitionLabel(sectionLabel);
+        transitionShowTimerRef.current = null;
+        action();
+        setManagerBlackFade('in');
         transitionClearTimerRef.current = window.setTimeout(() => {
+          transitionClearTimerRef.current = null;
+          setManagerBlackFade('idle');
           setTransitionLabel(null);
-        }, 700);
-      }, 180);
-
-      action();
-
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const elapsed = performance.now() - startMs;
-          if (elapsed < 180 && !shown && transitionShowTimerRef.current !== null) {
-            window.clearTimeout(transitionShowTimerRef.current);
-            transitionShowTimerRef.current = null;
-            setTransitionLabel(null);
-          } else if (shown) {
-            window.setTimeout(() => setTransitionLabel(null), 160);
-          }
-        });
-      });
+        }, 500);
+      }, 500);
     },
     []
   );
@@ -279,6 +285,9 @@ export default function App() {
       }
       if (transitionClearTimerRef.current !== null) {
         window.clearTimeout(transitionClearTimerRef.current);
+      }
+      if (managerTransitionTimerRef.current !== null) {
+        window.clearTimeout(managerTransitionTimerRef.current);
       }
     };
   }, []);
@@ -455,30 +464,52 @@ export default function App() {
     });
   }, [updateSave]);
 
-  const handleBuyOrEquipBall = useCallback(
-    (ballId: string) => {
-      const ball = BALLS.find((b) => b.id === ballId);
-      if (!ball) return;
-
-      updateSave((prev) => {
-        if (prev.unlockedBalls.includes(ballId)) {
-          soundEngine.playClick();
-          return { ...prev, selectedBallId: ballId };
-        }
-        if (prev.coins >= ball.price) {
-          soundEngine.playCoin();
-          return {
-            ...prev,
-            coins: prev.coins - ball.price,
-            unlockedBalls: [...prev.unlockedBalls, ballId],
-            selectedBallId: ballId,
-          };
-        }
-        return prev;
-      });
+  const handleUpdateManagerCareer = useCallback(
+    (career: ManagerCareerState) => {
+      setManagerCareer(career);
+      writeManagerCareer(career);
     },
-    [updateSave]
+    []
   );
+
+  const handleResetManagerCareer = useCallback(
+    (clubId: string, managerName?: string) => {
+      const fresh = resetManagerCareer(
+        clubId,
+        managerName ?? managerCareer.managerName ?? '',
+        true
+      );
+      setManagerCareer(fresh);
+    },
+    [managerCareer.managerName]
+  );
+
+  const handleOpenManagerMode = useCallback(() => {
+    if (saveData.banRecord) return;
+    soundEngine.unlock();
+    soundEngine.playClick();
+    if (managerTransitionTimerRef.current !== null) {
+      window.clearTimeout(managerTransitionTimerRef.current);
+    }
+    if (managerFadeInTimerRef.current !== null) {
+      window.clearTimeout(managerFadeInTimerRef.current);
+    }
+    setShowLocker(false);
+    setShowFreeKickModal(false);
+    setShowTournaments(false);
+    setTransitionLabel(lang === 'ar' ? 'المدير الفني' : 'Manager Mode');
+    setManagerBlackFade('out');
+    managerTransitionTimerRef.current = window.setTimeout(() => {
+      managerTransitionTimerRef.current = null;
+      setShowManagerMode(true);
+      setManagerBlackFade('in');
+      managerFadeInTimerRef.current = window.setTimeout(() => {
+        managerFadeInTimerRef.current = null;
+        setManagerBlackFade('idle');
+        setTransitionLabel(null);
+      }, 500);
+    }, 500);
+  }, [lang, saveData.banRecord]);
 
   const handleUpdatePlayerName = useCallback(
     (name: string) => {
@@ -573,6 +604,26 @@ export default function App() {
       }
       setShowLocker(false);
       setShowFreeKickModal(false);
+
+      const isSoloDirect =
+        mode === 'daily' ||
+        mode === 'freekick' ||
+        mode === 'crossbar' ||
+        mode === 'timed_targets' ||
+        mode === 'keeper_duel';
+
+      if (isSoloDirect) {
+        setSoloBlackFade(true);
+        matchTransferTimerRef.current = window.setTimeout(() => {
+          matchTransferTimerRef.current = null;
+          setActiveChallengeConfig(config ?? null);
+          setActiveMode(mode);
+          setScreen('playing');
+          window.setTimeout(() => setSoloBlackFade(false), 260);
+        }, 380);
+        return;
+      }
+
       setPendingMatchMode(mode);
       matchTransferTimerRef.current = window.setTimeout(() => {
         matchTransferTimerRef.current = null;
@@ -781,6 +832,62 @@ export default function App() {
                 earnedAt: Date.now(),
               });
             }
+          } else if (matchSummary.mode === 'super_cup' && prev.selectedClubId) {
+            const superRes = advanceSuperCupMatch(
+              prev.league,
+              winner === 'player'
+            );
+            nextLeague = superRes.nextLeague;
+            if (superRes.wonSuperCupTitle) {
+              seasonBonusCoins += 300;
+              newTrophies.push({
+                id: `super-cup-s${prev.league.seasonNumber}`,
+                titleAr: `كأس السوبر المصري (الموسم ${prev.league.seasonNumber})`,
+                titleEn: `Egyptian Super Cup (Season ${prev.league.seasonNumber})`,
+                season: prev.league.seasonNumber,
+                clubId: prev.selectedClubId,
+                type: 'super_cup',
+                earnedAt: Date.now(),
+              });
+            }
+          } else if (matchSummary.mode === 'league_cup' && prev.selectedClubId) {
+            const lcRes = advanceLeagueCupMatch(
+              prev.league,
+              winner === 'player',
+              prev.selectedClubId
+            );
+            nextLeague = lcRes.nextLeague;
+            if (lcRes.wonLeagueCupTitle) {
+              seasonBonusCoins += 320;
+              newTrophies.push({
+                id: `league-cup-s${prev.league.seasonNumber}`,
+                titleAr: `كأس الرابطة المصرية (الموسم ${prev.league.seasonNumber})`,
+                titleEn: `Egyptian League Cup (Season ${prev.league.seasonNumber})`,
+                season: prev.league.seasonNumber,
+                clubId: prev.selectedClubId,
+                type: 'league_cup',
+                earnedAt: Date.now(),
+              });
+            }
+          } else if (matchSummary.mode === 'champions_cup' && prev.selectedClubId) {
+            const chRes = advanceChampionsCupMatch(
+              prev.league,
+              winner === 'player',
+              prev.selectedClubId
+            );
+            nextLeague = chRes.nextLeague;
+            if (chRes.wonChampionsCupTitle) {
+              seasonBonusCoins += 400;
+              newTrophies.push({
+                id: `champions-cup-s${prev.league.seasonNumber}`,
+                titleAr: `بطولة النخبة المصرية (الموسم ${prev.league.seasonNumber})`,
+                titleEn: `Egyptian Elite Champions Cup (Season ${prev.league.seasonNumber})`,
+                season: prev.league.seasonNumber,
+                clubId: prev.selectedClubId,
+                type: 'champions_cup',
+                earnedAt: Date.now(),
+              });
+            }
           } else if (matchSummary.mode === 'freekick' && winner === 'player') {
             const playedLevel = matchSummary.freeKickLevel ?? 1;
             nextFreeKickLevel = Math.min(6, Math.max(prev.freeKickLevel, playedLevel + 1));
@@ -933,6 +1040,12 @@ export default function App() {
         <MainMenu
           saveData={saveData}
           onStartGame={(m) => handleStartGame(m)}
+          onOpenTournaments={() =>
+            navigateWithSmartFeedback(t.sectionTournaments, () => {
+              setShowTournaments(true);
+            })
+          }
+          onOpenManagerMode={handleOpenManagerMode}
           onOpenLocker={() =>
             navigateWithSmartFeedback(t.sectionTeam, () => {
               setLockerTab('clubs');
@@ -1010,7 +1123,6 @@ export default function App() {
             setShowFreeKickModal(false);
             handleStartGame(challengeMode, cfg);
           }}
-          onBuyOrEquipBall={handleBuyOrEquipBall}
         />
       )}
 
@@ -1019,6 +1131,7 @@ export default function App() {
           lang={lang}
           saveData={saveData}
           initialTab={lockerTab}
+          isolatedMode={true}
           onClose={() => setShowLocker(false)}
           onEquipClub={handleEquipClub}
           onAcceptTransferOffer={handleAcceptTransferOffer}
@@ -1026,7 +1139,6 @@ export default function App() {
           onUpgradeStamina={handleUpgradeStamina}
           onRecoverFitness={handleRecoverFitness}
           onTreatInjury={handleTreatInjury}
-          onBuyOrEquipBall={handleBuyOrEquipBall}
           onStartNewSeason={handleStartNewSeason}
           onClaimAchievement={handleClaimAchievement}
           onClaimAllAchievements={handleClaimAllAchievements}
@@ -1036,6 +1148,34 @@ export default function App() {
           onUpdatePlayerName={handleUpdatePlayerName}
           onOpenPodium={
             pendingReward ? () => setPodiumVisible(true) : undefined
+          }
+        />
+      )}
+
+      {!activeBan && (
+        <TournamentsModal
+          open={showTournaments}
+          onClose={() => setShowTournaments(false)}
+          saveData={saveData}
+          lang={lang}
+          onSelectTournament={(mode) => {
+            setShowTournaments(false);
+            handleStartGame(mode);
+          }}
+        />
+      )}
+
+      {!activeBan && showManagerMode && (
+        <ManagerModeView
+          lang={lang}
+          career={managerCareer}
+          onUpdateCareer={handleUpdateManagerCareer}
+          onResetCareer={handleResetManagerCareer}
+          onExit={() =>
+            navigateWithSmartFeedback(
+              lang === 'ar' ? 'ضربات الجزاء' : 'Penalty Kicks',
+              () => setShowManagerMode(false)
+            )
           }
         />
       )}
@@ -1080,6 +1220,15 @@ export default function App() {
         />
       )}
 
+      {/* Smooth Black-Gradient Fade for Training & Daily Attempts */}
+      {!activeBan && (
+        <div
+          className={`pointer-events-none fixed inset-0 z-[135] bg-gradient-to-b from-black via-[#020409] to-black transition-opacity duration-300 ${
+            soloBlackFade ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+
       {/* Centered Match Transfer Notification Overlay (2.4s before entering match) */}
       {!activeBan && pendingMatchMode && (
         <div
@@ -1098,6 +1247,12 @@ export default function App() {
                 ? t.playShootout
                 : pendingMatchMode === 'cup'
                 ? t.cupMatchTitle
+                : pendingMatchMode === 'super_cup'
+                ? t.superCupTitle
+                : pendingMatchMode === 'league_cup'
+                ? t.leagueCupTitle
+                : pendingMatchMode === 'champions_cup'
+                ? t.championsCupTitle
                 : pendingMatchMode === 'daily'
                 ? t.playDaily
                 : pendingMatchMode === 'freekick'
@@ -1126,13 +1281,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Conditional Smart Transition Indicator (Only shown if navigation takes >180ms) */}
-      {!activeBan && transitionLabel && (
-        <div className="pointer-events-none fixed bottom-4 left-1/2 z-[120] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#d4af37]/70 bg-[#081022]/95 px-4 py-1.5 text-xs font-black text-[#f3d26b] shadow-2xl">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />
-          <span>
-            {t.navigatingToPrefix} {transitionLabel}...
-          </span>
+      {/* Smooth Gradual Black-Gradient Fade & Transfer Message Overlay (~1.0s) */}
+      {!activeBan && (managerBlackFade !== 'idle' || transitionLabel) && (
+        <div
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className={`pointer-events-none fixed inset-0 z-[135] flex items-center justify-center bg-gradient-to-b from-black via-[#02050d] to-black transition-opacity duration-500 ${
+            managerBlackFade === 'out' ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          {transitionLabel && (
+            <div className="flex items-center gap-3 rounded-2xl border border-[#d4af37]/65 bg-[#091224]/95 px-6 py-3.5 text-sm font-black text-[#f3d26b] shadow-[0_20px_60px_rgba(0,0,0,0.9)]">
+              <Loader2 className="h-4 w-4 animate-spin text-cyan-300" />
+              <span>
+                {lang === 'ar'
+                  ? `سيتم نقلك إلى ${transitionLabel}...`
+                  : `Taking you to ${transitionLabel}...`}
+              </span>
+            </div>
+          )}
         </div>
       )}
 

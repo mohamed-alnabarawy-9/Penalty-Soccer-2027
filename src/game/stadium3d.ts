@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { BallOption, DiveDirection, EgyptianClub } from '../types/game';
+import { BallOption, DiveDirection, EgyptianClub, WeatherType } from '../types/game';
 import {
   BALL_RADIUS,
   GOAL_DEPTH,
@@ -133,6 +133,7 @@ export class Stadium3DRenderer {
   private aimReticleGroup: THREE.Group;
   private aimRingMat: THREE.MeshBasicMaterial;
   private aimDiscMat: THREE.MeshBasicMaterial;
+  private projectedArrowPts: { x: number; y: number }[] = [];
   private wallPlayers: PlayerRig[] = [];
   private targetGroups: THREE.Group[] = [];
   private diveZoneMeshes: Map<
@@ -144,6 +145,12 @@ export class Stadium3DRenderer {
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
   private ledMat!: THREE.MeshStandardMaterial;
+  private pitchMat!: THREE.MeshStandardMaterial;
+  private weatherPoints!: THREE.Points;
+  private weatherGeo!: THREE.BufferGeometry;
+  private weatherMat!: THREE.PointsMaterial;
+  private weatherPositions!: Float32Array;
+  private weatherLastType: WeatherType = 'clear';
   private introAccentColor = new THREE.Color();
   private curtainMesh: THREE.Mesh;
 
@@ -386,9 +393,9 @@ export class Stadium3DRenderer {
     );
     aimBeamGeo.setIndex(aimIndices);
     const aimBeamMat = new THREE.MeshBasicMaterial({
-      color: '#22d3ee',
+      color: '#ffffff',
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
@@ -400,9 +407,9 @@ export class Stadium3DRenderer {
     this.scene.add(this.aimBeamMesh);
 
     this.aimArrowMat = new THREE.MeshBasicMaterial({
-      color: '#22d3ee',
+      color: '#ffffff',
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.96,
       depthWrite: false,
     });
     this.aimArrowHeadMesh = new THREE.Mesh(
@@ -415,7 +422,7 @@ export class Stadium3DRenderer {
 
     this.aimReticleGroup = new THREE.Group();
     this.aimRingMat = new THREE.MeshBasicMaterial({
-      color: '#22d3ee',
+      color: '#ffffff',
       transparent: true,
       opacity: 0.96,
       side: THREE.DoubleSide,
@@ -423,7 +430,7 @@ export class Stadium3DRenderer {
       depthWrite: false,
     });
     this.aimDiscMat = new THREE.MeshBasicMaterial({
-      color: '#22d3ee',
+      color: '#ffffff',
       transparent: true,
       opacity: 0.24,
       side: THREE.DoubleSide,
@@ -491,6 +498,31 @@ export class Stadium3DRenderer {
         depthWrite: false,
       })
     );
+    // Pooled Zero-GC Weather Particle Field (rain / snow / windy dust)
+    const wCount = 380;
+    this.weatherPositions = new Float32Array(wCount * 3);
+    for (let i = 0; i < wCount; i++) {
+      this.weatherPositions[i * 3] = (Math.random() - 0.5) * 32;
+      this.weatherPositions[i * 3 + 1] = Math.random() * 14;
+      this.weatherPositions[i * 3 + 2] = -4 + Math.random() * 30;
+    }
+    this.weatherGeo = new THREE.BufferGeometry();
+    this.weatherGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.weatherPositions, 3)
+    );
+    this.weatherMat = new THREE.PointsMaterial({
+      color: '#bae6fd',
+      size: 0.12,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+    this.weatherPoints = new THREE.Points(this.weatherGeo, this.weatherMat);
+    this.weatherPoints.frustumCulled = false;
+    this.weatherPoints.visible = false;
+    this.scene.add(this.weatherPoints);
+
     this.curtainMesh.renderOrder = 999;
     this.camera.add(this.curtainMesh);
     this.curtainMesh.position.z = -0.5;
@@ -730,13 +762,14 @@ export class Stadium3DRenderer {
     pitchTex.colorSpace = THREE.SRGBColorSpace;
     pitchTex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
 
+    this.pitchMat = new THREE.MeshStandardMaterial({
+      map: pitchTex,
+      roughness: 0.86,
+      metalness: 0.02,
+    });
     const pitchMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(worldW, worldL),
-      new THREE.MeshStandardMaterial({
-        map: pitchTex,
-        roughness: 0.86,
-        metalness: 0.02,
-      })
+      this.pitchMat
     );
     pitchMesh.rotation.x = -Math.PI / 2;
     pitchMesh.position.set(0, 0, 17);
@@ -1358,11 +1391,13 @@ export class Stadium3DRenderer {
 
     // 4. Vivid Glowing Blue Goalkeeper Dive-Zone Highlights inside the Goalmouth
     const zoneSpecs: { dir: DiveDirection; x: number; y: number; w: number; h: number }[] = [
-      { dir: 'left-high', x: -2.44, y: 1.83, w: 2.38, h: 1.18 },
-      { dir: 'left-low', x: -2.44, y: 0.61, w: 2.38, h: 1.18 },
+      { dir: 'left-high', x: -2.44, y: 2.03, w: 2.38, h: 0.76 },
+      { dir: 'left-mid', x: -2.44, y: 1.22, w: 2.38, h: 0.76 },
+      { dir: 'left-low', x: -2.44, y: 0.41, w: 2.38, h: 0.76 },
       { dir: 'center', x: 0, y: 1.22, w: 2.38, h: 2.36 },
-      { dir: 'right-low', x: 2.44, y: 0.61, w: 2.38, h: 1.18 },
-      { dir: 'right-high', x: 2.44, y: 1.83, w: 2.38, h: 1.18 },
+      { dir: 'right-low', x: 2.44, y: 0.41, w: 2.38, h: 0.76 },
+      { dir: 'right-mid', x: 2.44, y: 1.22, w: 2.38, h: 0.76 },
+      { dir: 'right-high', x: 2.44, y: 2.03, w: 2.38, h: 0.76 },
     ];
 
     for (const zc of zoneSpecs) {
@@ -1888,6 +1923,31 @@ export class Stadium3DRenderer {
     };
   }
 
+  public isPointNearWhiteArrow(
+    clientX: number,
+    clientY: number,
+    maxDistPx = 56
+  ): { hit: boolean; x: number; y: number } {
+    if (this.disposed || this.projectedArrowPts.length === 0) {
+      return { hit: false, x: clientX, y: clientY };
+    }
+    let bestD = Infinity;
+    let bestPt = this.projectedArrowPts[this.projectedArrowPts.length - 1];
+    for (let i = 0; i < this.projectedArrowPts.length; i++) {
+      const p = this.projectedArrowPts[i];
+      const d = Math.hypot(clientX - p.x, clientY - p.y);
+      if (d < bestD) {
+        bestD = d;
+        bestPt = p;
+      }
+    }
+    return {
+      hit: bestD <= maxDistPx,
+      x: bestPt.x,
+      y: bestPt.y,
+    };
+  }
+
   public resize() {
     if (this.disposed) return;
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
@@ -1937,13 +1997,23 @@ export class Stadium3DRenderer {
         this.scene.fog.color.lerp(this.introAccentColor.clone().multiplyScalar(0.14), Math.min(1, dt * 3));
       }
     } else {
-      // Focused Night Stadium Floodlights for Shooting & Saving
-      this.hemiLight.color.lerp(new THREE.Color('#3b6cb7'), Math.min(1, dt * 5));
-      this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.54, 5, dt);
+      // Focused Night Stadium Floodlights + Weather Atmosphere
+      const w = engine.weather;
+      const targetHemi =
+        w === 'cold' || w === 'snow' ? '#60a5fa' : w === 'foggy' ? '#64748b' : '#3b6cb7';
+      const targetKey =
+        w === 'cold' || w === 'snow' ? '#e0f2fe' : w === 'rain' ? '#bfdbfe' : '#dcebff';
+      const targetFogColor =
+        w === 'foggy' ? '#1e293b' : w === 'cold' || w === 'snow' ? '#0b182e' : '#020714';
+      const targetFogDensity =
+        w === 'foggy' ? 0.024 : w === 'rain' ? 0.012 : w === 'snow' ? 0.013 : 0.0072;
+
+      this.hemiLight.color.lerp(new THREE.Color(targetHemi), Math.min(1, dt * 5));
+      this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, w === 'foggy' ? 0.62 : 0.54, 5, dt);
       this.rimLight.color.lerp(new THREE.Color('#38bdf8'), Math.min(1, dt * 5));
       this.rimLight.intensity = THREE.MathUtils.damp(this.rimLight.intensity, 0.78, 5, dt);
-      this.keyLight.color.lerp(new THREE.Color('#dcebff'), Math.min(1, dt * 5));
-      this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, 1.58, 5, dt);
+      this.keyLight.color.lerp(new THREE.Color(targetKey), Math.min(1, dt * 5));
+      this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, w === 'foggy' ? 1.32 : 1.58, 5, dt);
       this.ledMat.emissive.lerp(new THREE.Color('#3b82f6'), Math.min(1, dt * 5));
       this.ledMat.emissiveIntensity = 0.88;
       this.renderer.toneMappingExposure = THREE.MathUtils.damp(
@@ -1953,8 +2023,61 @@ export class Stadium3DRenderer {
         dt
       );
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.lerp(new THREE.Color('#020714'), Math.min(1, dt * 5));
+        this.scene.fog.color.lerp(new THREE.Color(targetFogColor), Math.min(1, dt * 5));
+        this.scene.fog.density = THREE.MathUtils.damp(this.scene.fog.density, targetFogDensity, 4, dt);
       }
+    }
+
+    // Dynamic Pitch Wetness + Weather Particle Simulation (Rain / Snow / Wind)
+    const activeWeather = engine.weather;
+    if (this.pitchMat) {
+      const targetRoughness = activeWeather === 'rain' ? 0.28 : activeWeather === 'snow' ? 0.68 : 0.86;
+      const targetMetalness = activeWeather === 'rain' ? 0.14 : 0.02;
+      this.pitchMat.roughness = THREE.MathUtils.damp(this.pitchMat.roughness, targetRoughness, 3.5, dt);
+      this.pitchMat.metalness = THREE.MathUtils.damp(this.pitchMat.metalness, targetMetalness, 3.5, dt);
+    }
+
+    if (activeWeather !== this.weatherLastType) {
+      this.weatherLastType = activeWeather;
+      if (activeWeather === 'rain') {
+        this.weatherMat.color.set('#bae6fd');
+        this.weatherMat.size = 0.11;
+        this.weatherMat.opacity = 0.68;
+      } else if (activeWeather === 'snow') {
+        this.weatherMat.color.set('#f8fafc');
+        this.weatherMat.size = 0.16;
+        this.weatherMat.opacity = 0.85;
+      } else if (activeWeather === 'windy') {
+        this.weatherMat.color.set('#cbd5e1');
+        this.weatherMat.size = 0.09;
+        this.weatherMat.opacity = 0.42;
+      }
+    }
+
+    const showParticles =
+      activeWeather === 'rain' || activeWeather === 'snow' || activeWeather === 'windy';
+    this.weatherPoints.visible = showParticles;
+    if (showParticles) {
+      const posArr = this.weatherPositions;
+      const windPush =
+        activeWeather === 'windy'
+          ? (engine.windForceX || 2.5) * 4.5
+          : activeWeather === 'rain'
+          ? 1.4
+          : Math.sin(engine.crowdTime * 1.4) * 1.2;
+      const fallSpeed =
+        activeWeather === 'rain' ? 18.5 : activeWeather === 'snow' ? 3.2 : 0.45;
+      for (let i = 0; i < posArr.length; i += 3) {
+        posArr[i] += windPush * dt;
+        posArr[i + 1] -= fallSpeed * dt;
+        if (posArr[i] > 16) posArr[i] -= 32;
+        if (posArr[i] < -16) posArr[i] += 32;
+        if (posArr[i + 1] < 0) {
+          posArr[i + 1] = 13.5 + (i % 5) * 0.25;
+          posArr[i] = ((i * 13) % 32) - 16;
+        }
+      }
+      (this.weatherGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     }
 
     this.updateJumbotronTexture(
@@ -2103,9 +2226,10 @@ export class Stadium3DRenderer {
       this.handFlagInst.instanceMatrix.needsUpdate = true;
     }
 
+    const windSwayMult = engine.weather === 'windy' ? 2.15 : 1.0;
     for (const f of this.flags) {
-      f.mesh.rotation.y = f.baseRotY + Math.sin(t * 4.0 + f.phase) * f.swayAmp;
-      f.mesh.rotation.z = Math.cos(t * 3.1 + f.phase) * 0.09;
+      f.mesh.rotation.y = f.baseRotY + Math.sin(t * 4.0 * windSwayMult + f.phase) * f.swayAmp * windSwayMult;
+      f.mesh.rotation.z = Math.cos(t * 3.1 * windSwayMult + f.phase) * 0.09 * windSwayMult;
     }
 
     for (let i = 0; i < this.flashSprites.length; i++) {
@@ -2233,6 +2357,7 @@ export class Stadium3DRenderer {
       engine.mode === 'cup' ||
       engine.mode === 'super_cup' ||
       engine.mode === 'league_cup' ||
+      engine.mode === 'champions_cup' ||
       engine.mode === 'clutch_match';
     const isCornerCeleb = isTwoSidedMode && engine.phase === 'winning_celebration';
     const showMidfieldSquad =
@@ -2261,10 +2386,10 @@ export class Stadium3DRenderer {
 
       if (isCornerCeleb) {
         const isWinningTeam = hp.isHome === (winnerSide === 'player');
-        const celebPhase = Math.min(1, engine.getPhaseTime() / 2.95);
+        const celebPhase = Math.min(1, engine.getPhaseTime() / 5.5);
         if (isWinningTeam) {
           // Winning teammates sprint cleanly from midfield to gather cheering around the corner flag!
-          const sprintEase = 1 - Math.pow(1 - Math.min(1, celebPhase * 1.12), 2);
+          const sprintEase = 1 - Math.pow(1 - Math.min(1, celebPhase * 1.9), 2);
           const angle = (hp.slotIdx - 1.5) * 0.65;
           const destX = cornerX + Math.cos(angle) * 1.45;
           const destZ = cornerZ + Math.sin(angle) * 1.35 + 0.85;
@@ -2273,7 +2398,7 @@ export class Stadium3DRenderer {
           hp.rig.root.position.set(curX, 0, curZ);
           hp.rig.root.rotation.y = Math.atan2(hp.baseX - destX, hp.baseZ - destZ);
 
-          if (celebPhase < 0.82) {
+          if (celebPhase < 0.45) {
             const cyc = t * 12 + hp.phase;
             const sw = Math.sin(cyc) * 0.6;
             hp.rig.hips.position.y = 0.92 + Math.abs(Math.sin(cyc)) * 0.05;
@@ -2357,10 +2482,8 @@ export class Stadium3DRenderer {
             ? '#ef4444'
             : engine.power >= 0.5
             ? '#facc15'
-            : '#22d3ee'
-          : Math.abs(engine.curveHold) > 0.15
-          ? '#38bdf8'
-          : '#22d3ee';
+            : '#ffffff'
+          : '#ffffff';
 
       const pts = engine.getTrajectoryPreview();
       if (pts.length >= 17) {
@@ -2422,10 +2545,28 @@ export class Stadium3DRenderer {
       this.aimReticleGroup.rotation.z = -engine.curveHold * 0.55;
       const pulse = 1 + Math.sin(t * 7.5) * 0.09;
       this.aimReticleGroup.scale.set(pulse, pulse, 1);
+
+      // Cache projected white arrow shaft + arrowhead screen coords for long-press detection
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      this.projectedArrowPts.length = 0;
+      if (rect.width > 0 && rect.height > 0 && pts.length >= 17) {
+        const sampleIdxs = [3, 6, 9, 12, 14, 16];
+        for (const idx of sampleIdxs) {
+          const sp = pts[idx];
+          this.tempVec.set(sp.x, sp.y, sp.z).project(this.camera);
+          if (this.tempVec.z <= 1) {
+            this.projectedArrowPts.push({
+              x: rect.left + (this.tempVec.x * 0.5 + 0.5) * rect.width,
+              y: rect.top + (-this.tempVec.y * 0.5 + 0.5) * rect.height,
+            });
+          }
+        }
+      }
     } else {
       this.aimBeamMesh.visible = false;
       this.aimArrowHeadMesh.visible = false;
       this.aimReticleGroup.visible = false;
+      this.projectedArrowPts.length = 0;
     }
 
     // 10b. Luminous Blue Goalkeeper Dive-Zone Highlight + Blue Goal Light (turns off after kick!)
@@ -2666,9 +2807,10 @@ export class Stadium3DRenderer {
       const strikerWon =
         (engine.role === 'shoot') === ((engine.matchWinner || 'player') === 'player');
       if (strikerWon) {
-        const p = Math.min(1, engine.getPhaseTime() / 2.95);
-        rootRy = engine.matchWinner === 'player' ? 0.95 : -0.95;
-        if (p < 0.78) {
+        const p = Math.min(1, engine.getPhaseTime() / 5.5);
+        const baseYaw = engine.matchWinner === 'player' ? 0.95 : -0.95;
+        rootRy = baseYaw;
+        if (p < 0.42) {
           const swing = Math.sin(engine.strikerKickCycle) * 0.65;
           hipY = 0.93 + Math.abs(Math.sin(engine.strikerKickCycle)) * 0.055;
           torsoRx = -0.14;
@@ -2680,15 +2822,72 @@ export class Stadium3DRenderer {
           lShZ = -2.35;
           rShX = 0.25;
           rShZ = 2.35;
+        } else if (engine.celebrationStyle === 'siuuu') {
+          if (p < 0.62) {
+            // Iconic mid-air 180-deg Siuuu spin jump!
+            const jumpK = (p - 0.42) / 0.2;
+            rootRy = baseYaw + jumpK * Math.PI;
+            hipY = 0.95 + Math.sin(jumpK * Math.PI) * 0.75;
+            lShX = 0.45;
+            lShZ = -2.35;
+            rShX = 0.45;
+            rShZ = 2.35;
+            lKneeX = -0.45;
+            rKneeX = -0.45;
+          } else {
+            // Grounded Siuuu landing stance: wide legs, arms swept back & downward, chest proud!
+            rootRy = baseYaw + Math.PI;
+            hipY = 0.86;
+            torsoRx = 0.14;
+            lHipX = 0.15;
+            rHipX = -0.15;
+            lHipZ = -0.34;
+            rHipZ = 0.34;
+            lKneeX = -0.24;
+            rKneeX = -0.24;
+            lShX = -0.58;
+            lShZ = -0.92;
+            rShX = -0.58;
+            rShZ = 0.92;
+            lElX = 0.15;
+            rElX = 0.15;
+          }
+        } else if (engine.celebrationStyle === 'messi') {
+          // Messi sky-pointing celebration: both arms raised straight up toward the floodlights
+          hipY = 0.94 + Math.sin(t * 2.4) * 0.02;
+          torsoRx = 0.18;
+          lShX = 2.85;
+          lShZ = -0.18;
+          rShX = 2.85;
+          rShZ = 0.18;
+          lElX = 0.08;
+          rElX = 0.08;
+          lHipX = 0.08;
+          rHipX = -0.08;
         } else {
-          // Triumphant corner-flag jump & fist pump!
-          const jump = Math.abs(Math.sin(t * 7.8)) * 0.34;
-          hipY = 0.95 + jump;
-          torsoRx = 0.12;
-          lShX = 0.22;
-          lShZ = -2.52;
-          rShX = 0.22;
-          rShZ = 2.52;
+          // Mohamed Salah Sujood bow then calm arms-open salute
+          if (p < 0.72) {
+            hipY = 0.42;
+            hipRx = 0.65;
+            torsoRx = -1.05;
+            lHipX = 1.15;
+            rHipX = 1.15;
+            lKneeX = -1.85;
+            rKneeX = -1.85;
+            lShX = 1.45;
+            lShZ = -0.16;
+            rShX = 1.45;
+            rShZ = 0.16;
+            lElX = 0.4;
+            rElX = 0.4;
+          } else {
+            hipY = 0.94;
+            torsoRx = 0.1;
+            lShX = 0.22;
+            lShZ = -1.45;
+            rShX = 0.22;
+            rShZ = 1.45;
+          }
         }
       } else {
         // Defeated kicker collapses sitting on the turf in disappointment!
