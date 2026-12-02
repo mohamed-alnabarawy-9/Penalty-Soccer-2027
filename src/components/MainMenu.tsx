@@ -10,10 +10,14 @@ import {
   ChevronRight,
   Coins,
   Crosshair,
+  Gift,
   HelpCircle,
   ListOrdered,
+  Lock,
+  Music,
   Newspaper,
   Play,
+  RefreshCw,
   Settings,
   Sparkles,
   Star,
@@ -26,6 +30,7 @@ import { LEGENDS } from '../data/legends';
 import {
   ACHIEVEMENTS,
   computeTakerLineup,
+  DAILY_SEVEN_DAY_REWARDS,
   EGYPTIAN_CLUBS,
   getEffectiveOverall,
   SEASONAL_MISSIONS,
@@ -36,9 +41,11 @@ import {
 import { soundEngine } from '../game/sound';
 import { GameMode, Language, SaveData } from '../types/game';
 import {
+  canClaimDailySevenDayReward,
   formatRemaining24h,
   getDailyAttemptRemainingMs,
   getEndOfSeasonNews,
+  getNextDailySevenDayAmount,
   getPreTransferNews,
   getScheduledOpponent,
   getUnclaimedMissionsAndAchievementsCount,
@@ -49,41 +56,48 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface MainMenuProps {
   saveData: SaveData;
   onStartGame: (mode: GameMode) => void;
-  onOpenTournaments?: () => void;
   onOpenManagerMode: () => void;
   onOpenLocker: () => void;
   onOpenTraining: () => void;
   onOpenStandings: () => void;
   onOpenFreeKicksTraining: () => void;
   onStartDailyAttempt: () => void;
+  onClaimDailySevenDay: () => void;
+  onRefreshDailySevenDay: () => void;
   onOpenAchievements: () => void;
   onOpenSettings: () => void;
   onOpenTutorial: () => void;
   onToggleLanguage: () => void;
   onToggleMute: () => void;
+  onToggleMusic: () => void;
+  onChangeMusicTrack: (track: 'arabic' | 'english') => void;
   onToggleFullscreen: () => void;
 }
 
 export const MainMenu: React.FC<MainMenuProps> = ({
   saveData,
   onStartGame,
-  onOpenTournaments,
   onOpenManagerMode,
   onOpenLocker,
   onOpenTraining,
   onOpenStandings,
   onOpenFreeKicksTraining,
   onStartDailyAttempt,
+  onClaimDailySevenDay,
+  onRefreshDailySevenDay,
   onOpenAchievements,
   onOpenSettings,
   onOpenTutorial,
   onToggleMute,
+  onToggleMusic,
+  onChangeMusicTrack,
 }) => {
   const [activeIdx, setActiveIdx] = useState(0);
   const [pausedSlide, setPausedSlide] = useState(false);
   const [selectedLegendIdx, setSelectedLegendIdx] = useState<number | null>(null);
   const [newsIdx, setNewsIdx] = useState(0);
   const [newsModalOpen, setNewsModalOpen] = useState(false);
+  const [dailyModalOpen, setDailyModalOpen] = useState(false);
   const [newsFade, setNewsFade] = useState<'idle' | 'out' | 'in'>('idle');
   const [nowTick, setNowTick] = useState(() => Date.now());
 
@@ -114,6 +128,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const dailyUsed = dailyRemainingMs > 0;
   const dailyCountdownText = dailyUsed ? formatRemaining24h(dailyRemainingMs) : '';
   const injuryStatus = saveData.playerProfile.injuryStatus ?? 'healthy';
+  const dailyCycle = saveData.dailyRewardCycle ?? {
+    dayIndex: 0,
+    lastClaimAt: null,
+    cycleCompleted: false,
+  };
+  const canClaim7Day = canClaimDailySevenDayReward(saveData, nowTick);
+  const next7DayAmount = getNextDailySevenDayAmount(saveData);
 
   // Live 1-second timer while 24h Daily Attempt cooldown is active so it auto-unlocks automatically
   useEffect(() => {
@@ -207,23 +228,17 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         paddingBottom: 'max(0.45rem, env(safe-area-inset-bottom))',
       }}
     >
-      {/* FLOODLIT STADIUM PLAY AREA BACKDROP (Turf Lines + Stadium Spotlights) */}
+      {/* CRISP FLOODLIT STADIUM PLAY AREA BACKDROP (Zero Bottom Banding) */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(circle at 50% 42%, rgba(16, 185, 129, 0.22), transparent 58%), radial-gradient(circle at 18% 76%, rgba(56, 189, 248, 0.14), transparent 45%), radial-gradient(circle at 86% 76%, rgba(234, 179, 8, 0.12), transparent 45%)',
+            'radial-gradient(circle at 50% 38%, rgba(16, 185, 129, 0.16), transparent 56%)',
         }}
       />
-      <div
-        className="pointer-events-none absolute inset-x-4 top-[14%] bottom-[22%] rounded-2xl border border-emerald-400/20 opacity-45"
-        style={{
-          backgroundImage:
-            'repeating-linear-gradient(90deg, rgba(16, 185, 129, 0.08) 0 48px, rgba(6, 78, 59, 0.06) 48px 96px)',
-        }}
-      >
-        <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/20" />
-        <div className="absolute top-1/2 left-1/2 h-28 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/20" />
+      <div className="pointer-events-none absolute inset-x-4 top-[13%] bottom-[30%] rounded-2xl border border-emerald-400/20 bg-[#051a2e]/55">
+        <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/15" />
+        <div className="absolute top-1/2 left-1/2 h-28 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/15" />
       </div>
 
       {/* TOP STATUS BAR: Coins, OVR, Nav, Install, Sound & Settings (NO Tournaments / Trophy) */}
@@ -244,7 +259,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </span>
           </div>
 
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <img
+              src="/pwa-192x192.png"
+              alt={t.title}
+              className="h-7 w-7 shrink-0 rounded-lg border border-[#d4af37]/75 object-cover shadow"
+            />
             <h1 className="truncate text-xs font-black tracking-tight text-white sm:text-sm">
               {t.title}
             </h1>
@@ -297,8 +317,30 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </button>
         </nav>
 
-        {/* Right Controls: PWA Install, Guide, Mute, Settings */}
+        {/* Right Controls: 7-Day Rewards, PWA Install, Guide, Mute, Settings */}
         <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.unlock();
+              soundEngine.playClick();
+              setDailyModalOpen(true);
+            }}
+            className={`relative flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-black transition active:scale-95 whitespace-nowrap ${
+              canClaim7Day
+                ? 'border-[#facc15] bg-[#facc15]/20 text-[#fde047] shadow-[0_0_16px_rgba(250,204,21,0.35)]'
+                : dailyCycle.cycleCompleted
+                ? 'border-amber-400/50 bg-amber-950/60 text-amber-200'
+                : 'border-white/15 bg-white/10 text-slate-200 hover:bg-white/15'
+            }`}
+          >
+            <Gift className="h-3.5 w-3.5 text-[#facc15]" />
+            <span className="hidden md:inline">{t.dailyCycleTitle}</span>
+            {canClaim7Day && (
+              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
+            )}
+          </button>
+
           <PWAInstallButton lang={lang} />
 
           <button
@@ -314,6 +356,41 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           >
             <HelpCircle className="h-4 w-4" />
           </button>
+
+          {/* Compact 1-Tap Music Toggle + Arabic/English Song Switch */}
+          <div className="flex h-9 items-center overflow-hidden rounded-full border border-[#d4af37]/45 bg-[#091228]">
+            <button
+              type="button"
+              onClick={onToggleMusic}
+              aria-label={t.officialAnthemLabel}
+              title={
+                (saveData.musicTrack || 'arabic') === 'english'
+                  ? t.englishSongTitle
+                  : t.arabicSongTitle
+              }
+              className={`flex h-full items-center gap-1 px-2.5 text-[11px] font-black transition active:scale-95 ${
+                saveData.musicEnabled !== false && !saveData.muted
+                  ? 'bg-[#d4af37]/25 text-[#fde047]'
+                  : 'text-slate-400 hover:bg-white/10'
+              }`}
+            >
+              <Music className="h-3.5 w-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                const next =
+                  (saveData.musicTrack || 'arabic') === 'arabic'
+                    ? 'english'
+                    : 'arabic';
+                onChangeMusicTrack(next);
+              }}
+              className="flex h-full items-center border-s border-white/15 px-2 text-[10px] font-black text-cyan-200 hover:bg-white/10 active:scale-95 whitespace-nowrap"
+            >
+              {(saveData.musicTrack || 'arabic') === 'arabic' ? 'عربي' : 'EN'}
+            </button>
+          </div>
 
           <button
             type="button"
@@ -336,7 +413,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               onOpenSettings();
             }}
             aria-label={t.settings}
-            className="flex h-9 items-center gap-1.5 rounded-full border border-[#d4af37]/50 bg-black/50 px-3 text-xs font-extrabold text-[#f3d26b] hover:bg-[#d4af37]/20 transition active:scale-95 whitespace-nowrap"
+            className="flex h-9 items-center gap-1.5 rounded-full border border-[#d4af37]/50 bg-black/60 px-3 text-xs font-extrabold text-[#f3d26b] hover:bg-[#d4af37]/20 transition active:scale-95 whitespace-nowrap"
           >
             <Settings className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">{t.settings}</span>
@@ -729,8 +806,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               {dailyUsed
                 ? `${t.dailyCountdownPrefix} ${dailyCountdownText}`
                 : lang === 'ar'
-                ? 'ركلة واحدة · +10 كوينز'
-                : '1 Kick · +10 Coins'}
+                ? 'ركلة واحدة · +10,000 كوينز'
+                : '1 Kick · +10,000 Coins'}
             </span>
           </button>
 
@@ -1120,6 +1197,156 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 7-DAY DAILY REWARDS MODAL (Decreasing 7,000 -> 1,000, 5:00 AM Reset, Stops at Day 7 Until Manual Refresh) */}
+      {dailyModalOpen && (
+        <div
+          dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-black/82 p-3 sm:p-5"
+        >
+          <div className="animate-modal-in flex w-full max-w-3xl flex-col overflow-hidden rounded-2xl border-2 border-[#d4af37]/70 bg-gradient-to-b from-[#0c1428] via-[#091022] to-[#060a16] p-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setDailyModalOpen(false);
+                  }}
+                  className="flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-2.5 text-xs font-black text-white hover:bg-white/20"
+                >
+                  {lang === 'ar' ? (
+                    <ArrowRight className="h-3.5 w-3.5 text-[#f3d26b]" />
+                  ) : (
+                    <ArrowLeft className="h-3.5 w-3.5 text-[#f3d26b]" />
+                  )}
+                  <span>{t.back}</span>
+                </button>
+                <div className="flex items-center gap-2">
+                  <Gift className="h-5 w-5 text-[#facc15]" />
+                  <h3 className="text-sm font-black text-[#f3d26b] sm:text-base">
+                    {t.dailyCycleTitle}
+                  </h3>
+                </div>
+              </div>
+              <span className="rounded-lg border border-[#d4af37]/40 bg-black/50 px-2.5 py-1 text-[11px] font-black text-amber-200 tabular-nums">
+                {lang === 'ar'
+                  ? `اليوم ${Math.min(dailyCycle.dayIndex + (canClaim7Day ? 1 : 0), 7)} / 7`
+                  : `Day ${Math.min(dailyCycle.dayIndex + (canClaim7Day ? 1 : 0), 7)} / 7`}
+              </span>
+            </div>
+
+            <p className="mt-2.5 text-xs font-bold text-slate-300">
+              {lang === 'ar'
+                ? 'تتجدد المكافأة يومياً الساعة 5:00 صباحاً وتبدأ بقيمة أعلى ثم تقل تدريجياً، وتتوقف بعد اليوم السابع حتى تُحدّثها يدوياً.'
+                : 'Resets daily at 5:00 AM from highest to lowest, stopping after Day 7 until you manually refresh.'}
+            </p>
+
+            {/* Horizontal Scrollable 7-Day Track */}
+            <div className="mt-3 flex gap-2.5 overflow-x-auto pb-2">
+              {DAILY_SEVEN_DAY_REWARDS.map((amount, idx) => {
+                const claimed = idx < dailyCycle.dayIndex;
+                const isCurrent = !dailyCycle.cycleCompleted && idx === dailyCycle.dayIndex;
+                const locked = idx > dailyCycle.dayIndex || dailyCycle.cycleCompleted;
+                return (
+                  <div
+                    key={idx}
+                    className={`flex min-w-[116px] shrink-0 flex-col items-center justify-between rounded-xl border p-3 text-center transition ${
+                      claimed
+                        ? 'border-emerald-400/50 bg-emerald-950/35'
+                        : isCurrent && canClaim7Day
+                        ? 'border-[#facc15] bg-[#d4af37]/20 shadow-[0_0_20px_rgba(250,204,21,0.28)]'
+                        : isCurrent
+                        ? 'border-cyan-400/45 bg-cyan-950/30'
+                        : 'border-white/10 bg-white/[0.03] opacity-75'
+                    }`}
+                  >
+                    <span className="text-[11px] font-black text-slate-300">
+                      {lang === 'ar' ? `اليوم ${idx + 1}` : `Day ${idx + 1}`}
+                    </span>
+                    <div className="my-2 flex h-10 w-10 items-center justify-center rounded-xl bg-black/45">
+                      {claimed ? (
+                        <CalendarCheck className="h-5 w-5 text-emerald-400" />
+                      ) : locked && !isCurrent ? (
+                        <Lock className="h-4 w-4 text-slate-400" />
+                      ) : (
+                        <Coins className="h-5 w-5 text-[#facc15]" />
+                      )}
+                    </div>
+                    <div className="font-display text-sm font-black text-[#f3d26b] tabular-nums">
+                      +{amount.toLocaleString()}
+                    </div>
+                    <div className="mt-1 text-[10px] font-extrabold">
+                      {claimed ? (
+                        <span className="text-emerald-300">{t.claimedDone}</span>
+                      ) : isCurrent && canClaim7Day ? (
+                        <span className="text-[#fde047]">{t.readyToClaimLabel}</span>
+                      ) : isCurrent ? (
+                        <span className="text-cyan-300">5:00 AM</span>
+                      ) : (
+                        <span className="text-slate-500">{t.locked}</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {dailyCycle.cycleCompleted && (
+              <div className="mt-2 rounded-xl border border-amber-400/45 bg-amber-950/35 px-3 py-2 text-xs font-extrabold text-amber-200">
+                {t.dailyCycleStoppedMsg}
+              </div>
+            )}
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  setDailyModalOpen(false);
+                }}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/60 bg-emerald-600 px-4 text-xs font-black text-white hover:bg-emerald-500"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>{t.back}</span>
+              </button>
+
+              {dailyCycle.cycleCompleted ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRefreshDailySevenDay();
+                  }}
+                  className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#facc15] to-[#d97706] px-5 text-xs font-black text-[#07080b] shadow-lg hover:brightness-110 active:scale-95"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  <span>{t.dailyCycleRefreshBtn}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canClaim7Day}
+                  onClick={() => {
+                    onClaimDailySevenDay();
+                  }}
+                  className={`flex min-h-[40px] items-center gap-1.5 rounded-xl px-5 text-xs font-black transition ${
+                    canClaim7Day
+                      ? 'bg-[#d4af37] text-[#07080b] shadow-lg hover:bg-[#f0cd5e] active:scale-95'
+                      : 'cursor-not-allowed bg-white/10 text-slate-400'
+                  }`}
+                >
+                  <Coins className="h-4 w-4" />
+                  <span>
+                    {canClaim7Day
+                      ? `${t.dailyCycleClaimBtn} (+${next7DayAmount.toLocaleString()})`
+                      : t.dailyCompletedBadge}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>

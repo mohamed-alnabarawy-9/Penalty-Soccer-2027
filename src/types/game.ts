@@ -146,6 +146,12 @@ export interface DailyAttemptRecord {
   attemptedAt?: number;
 }
 
+export interface DailyRewardCycleState {
+  dayIndex: number; // 0..6 active days, 7 when completed
+  lastClaimAt: number | null;
+  cycleCompleted: boolean;
+}
+
 export interface WeeklyStats {
   goals: number;
   saves: number;
@@ -262,6 +268,8 @@ export interface SaveData {
   claimedWeeklyMissions: string[];
   claimedSeasonalMissions: string[];
   dailyAttempt: DailyAttemptRecord | null;
+  dailyRewardCycle?: DailyRewardCycleState;
+  thousandsUnifiedV1?: boolean;
   freeKickLevel: number;
   challengeStats: ChallengeStats;
   trophies: TrophyRecord[];
@@ -271,6 +279,7 @@ export interface SaveData {
   lastRatingDelta: number;
   muted: boolean;
   musicEnabled: boolean;
+  musicTrack?: 'arabic' | 'english';
   musicVolume?: number;
   language: Language;
   difficulty: Difficulty;

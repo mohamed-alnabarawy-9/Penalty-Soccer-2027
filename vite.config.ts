@@ -13,7 +13,6 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'icon.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -21,13 +20,14 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'بينالتي سوكر 2026 / 2027 | Penalty Soccer 2026/2027',
-          short_name: 'بينالتي سوكر',
+          name: 'Egyptian League Arena',
+          short_name: 'Egyptian League Arena',
           description:
-            'لعبة بينالتي سوكر 2026 / 2027 — ضربات جزاء الدوري المصري الممتاز بتقنية 2.5D وإضاءة ليلية تعمل بالوضع الأفقي الكامل وبدون إنترنت.',
+            'لعبة Egyptian League Arena — الدوري المصري الممتاز بتقنية 3D وإضاءة ليلية تعمل بالوضع الأفقي الكامل وبدون إنترنت.',
           theme_color: '#07080b',
           background_color: '#07080b',
-          display: 'fullscreen',
+          display: 'standalone',
+          display_override: ['fullscreen', 'standalone'],
           orientation: 'landscape',
           start_url: '/',
           scope: '/',

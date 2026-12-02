@@ -1,4 +1,4 @@
-name: Build Penalty Soccer 2026 2027 APK
+name: Build Egyptian League Arena APK
 
 on:
   push:
@@ -40,7 +40,7 @@ jobs:
 
           rm -f capacitor.config.ts
           if [ ! -f "capacitor.config.json" ]; then
-            printf '{\n  "appId": "com.nabraawy.penaltysoccer2026",\n  "appName": "Penalty Soccer 2026 2027",\n  "webDir": "dist"\n}\n' > capacitor.config.json
+            printf '{\n  "appId": "com.nabraawy.egyptianleaguearena",\n  "appName": "Egyptian League Arena",\n  "webDir": "dist"\n}\n' > capacitor.config.json
           fi
 
           if [ ! -d "android" ]; then
@@ -54,15 +54,15 @@ jobs:
             echo "sdk.dir=$ANDROID_SDK_ROOT" > android/local.properties
           fi
 
-      - name: Configure Edge-to-Edge Immersive Fullscreen, Landscape & Salah Icons
+      - name: Configure Edge-to-Edge Immersive Fullscreen, Landscape & ELA 2027 Icons
         run: |
           command -v convert >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y imagemagick)
 
           RES_DIR="android/app/src/main/res"
-          SALAH_ICON="public/pwa-512x512.png"
-          SALAH_HERO="src/assets/images/salah_stadium_hero_1795803760088.jpg"
+          APP_ICON="public/pwa-512x512.png"
+          APP_HERO="public/assets/aistudio/1796232751936_96a7b74b.jpg"
 
-          if [ -f "$SALAH_ICON" ]; then
+          if [ -f "$APP_ICON" ]; then
             for PAIR in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
               DENSITY="${PAIR%%:*}"
               REST="${PAIR#*:}"
@@ -71,12 +71,12 @@ jobs:
               FG_INNER=$((FG_SIZE * 76 / 100))
 
               mkdir -p "$RES_DIR/mipmap-$DENSITY"
-              convert "$SALAH_ICON" -resize "${ICON_SIZE}x${ICON_SIZE}" "$RES_DIR/mipmap-$DENSITY/ic_launcher.png"
-              convert "$SALAH_ICON" -resize "${ICON_SIZE}x${ICON_SIZE}" \
+              convert "$APP_ICON" -resize "${ICON_SIZE}x${ICON_SIZE}" "$RES_DIR/mipmap-$DENSITY/ic_launcher.png"
+              convert "$APP_ICON" -resize "${ICON_SIZE}x${ICON_SIZE}" \
                 \( -size "${ICON_SIZE}x${ICON_SIZE}" xc:black -fill white -draw "circle $((ICON_SIZE/2)),$((ICON_SIZE/2)) $((ICON_SIZE/2)),0" \) \
                 -alpha off -compose CopyOpacity -composite "$RES_DIR/mipmap-$DENSITY/ic_launcher_round.png"
               convert -size "${FG_SIZE}x${FG_SIZE}" xc:"#07080b" \
-                \( "$SALAH_ICON" -resize "${FG_INNER}x${FG_INNER}" \) \
+                \( "$APP_ICON" -resize "${FG_INNER}x${FG_INNER}" \) \
                 -gravity center -composite "$RES_DIR/mipmap-$DENSITY/ic_launcher_foreground.png"
             done
 
@@ -86,9 +86,11 @@ jobs:
             cp "$RES_DIR/mipmap-anydpi-v26/ic_launcher.xml" "$RES_DIR/mipmap-anydpi-v26/ic_launcher_round.xml"
           fi
 
-          if [ -f "$SALAH_HERO" ]; then
+          if [ -f "$APP_HERO" ]; then
             mkdir -p "$RES_DIR/drawable" "$RES_DIR/drawable-land-hdpi" "$RES_DIR/drawable-land-xhdpi" "$RES_DIR/drawable-land-xxhdpi" "$RES_DIR/drawable-land-xxxhdpi"
-            convert "$SALAH_HERO" -resize "1920x1080^" -gravity center -extent "1920x1080" "$RES_DIR/drawable/splash.png"
+            convert -size "1920x1080" xc:"#07080b" \
+              \( "$APP_HERO" -resize "x1040" \) \
+              -gravity center -composite "$RES_DIR/drawable/splash.png"
             cp "$RES_DIR/drawable/splash.png" "$RES_DIR/drawable-land-hdpi/splash.png"
             cp "$RES_DIR/drawable/splash.png" "$RES_DIR/drawable-land-xhdpi/splash.png"
             cp "$RES_DIR/drawable/splash.png" "$RES_DIR/drawable-land-xxhdpi/splash.png"
@@ -103,7 +105,7 @@ jobs:
 
           STRINGS_FILE="$RES_DIR/values/strings.xml"
           if [ -f "$STRINGS_FILE" ]; then
-            printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">Penalty Soccer 2026 2027</string>\n    <string name="title_activity_main">Penalty Soccer 2026 2027</string>\n    <string name="package_name">com.nabraawy.penaltysoccer2026</string>\n    <string name="custom_url_scheme">com.nabraawy.penaltysoccer2026</string>\n</resources>\n' > "$STRINGS_FILE"
+            printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">Egyptian League Arena</string>\n    <string name="title_activity_main">Egyptian League Arena</string>\n    <string name="package_name">com.nabraawy.egyptianleaguearena</string>\n    <string name="custom_url_scheme">com.nabraawy.egyptianleaguearena</string>\n</resources>\n' > "$STRINGS_FILE"
           fi
 
           mkdir -p "$RES_DIR/values-v28"
@@ -155,10 +157,10 @@ jobs:
           </resources>
           EOF
 
-          MAIN_ACT="android/app/src/main/java/com/nabraawy/penaltysoccer2026/MainActivity.java"
+          MAIN_ACT="android/app/src/main/java/com/nabraawy/egyptianleaguearena/MainActivity.java"
           mkdir -p "$(dirname "$MAIN_ACT")"
           cat > "$MAIN_ACT" <<'EOF'
-          package com.nabraawy.penaltysoccer2026;
+          package com.nabraawy.egyptianleaguearena;
 
           import android.os.Build;
           import android.os.Bundle;
@@ -231,6 +233,6 @@ jobs:
       - name: Upload Generated APK
         uses: actions/upload-artifact@v4
         with:
-          name: Penalty-Soccer-2026-2027-Debug-APK
+          name: Egyptian-League-Arena-Debug-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

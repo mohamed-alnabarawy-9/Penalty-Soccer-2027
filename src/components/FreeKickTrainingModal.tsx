@@ -80,7 +80,7 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
             </h2>
             <div className="flex items-center gap-1.5 text-sm font-bold text-[#f3d26b] tabular-nums">
               <Coins className="h-4 w-4 text-[#d4af37]" />
-              <span>{saveData.coins}</span>
+              <span>{saveData.coins.toLocaleString()}</span>
             </div>
           </div>
 
@@ -293,14 +293,14 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
           )}
 
           {tab === 'freekicks' && (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="flex gap-3 overflow-x-auto pb-2">
               {FREE_KICK_LEVELS.map((lvl) => {
                 const unlocked = lvl.level <= saveData.freeKickLevel;
                 const cleared = lvl.level < saveData.freeKickLevel;
                 return (
                   <div
                     key={lvl.level}
-                    className={`flex flex-col justify-between rounded-xl border p-3 transition ${
+                    className={`flex min-w-[230px] max-w-[260px] shrink-0 flex-col justify-between rounded-xl border p-3 transition ${
                       unlocked
                         ? 'border-emerald-400/40 bg-emerald-950/20'
                         : 'border-white/10 bg-white/[0.02] opacity-75'
@@ -366,9 +366,9 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
           )}
 
           {tab === 'drills' && (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="flex gap-3 overflow-x-auto pb-2">
               {/* Crossbar Challenge */}
-              <div className="flex flex-col justify-between rounded-xl border border-amber-400/35 bg-amber-950/20 p-3">
+              <div className="flex min-w-[240px] flex-1 shrink-0 flex-col justify-between rounded-xl border border-amber-400/35 bg-amber-950/20 p-3">
                 <div>
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-black text-amber-300">
@@ -397,7 +397,7 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
               </div>
 
               {/* Timed Targets */}
-              <div className="flex flex-col justify-between rounded-xl border border-cyan-400/35 bg-cyan-950/20 p-3">
+              <div className="flex min-w-[240px] flex-1 shrink-0 flex-col justify-between rounded-xl border border-cyan-400/35 bg-cyan-950/20 p-3">
                 <div>
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1 rounded bg-cyan-500/20 px-2 py-0.5 text-[10px] font-black text-cyan-200">
@@ -426,7 +426,7 @@ export const FreeKickTrainingModal: React.FC<FreeKickTrainingModalProps> = ({
               </div>
 
               {/* Goalkeeper Duel */}
-              <div className="flex flex-col justify-between rounded-xl border border-emerald-400/35 bg-emerald-950/20 p-3">
+              <div className="flex min-w-[240px] flex-1 shrink-0 flex-col justify-between rounded-xl border border-emerald-400/35 bg-emerald-950/20 p-3">
                 <div>
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-black text-emerald-200">

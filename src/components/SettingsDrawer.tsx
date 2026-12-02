@@ -22,12 +22,14 @@ interface SettingsDrawerProps {
   lang: Language;
   muted: boolean;
   musicEnabled: boolean;
+  musicTrack: 'arabic' | 'english';
   musicVolume: number;
   registeredPlayerName: string;
   onClose: () => void;
   onToggleLanguage: () => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
+  onChangeMusicTrack: (track: 'arabic' | 'english') => void;
   onChangeMusicVolume: (volume: number) => void;
   onToggleFullscreen: () => void;
   onUpdatePlayerName: (name: string) => void;
@@ -39,12 +41,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   lang,
   muted,
   musicEnabled,
+  musicTrack,
   musicVolume,
   registeredPlayerName,
   onClose,
   onToggleLanguage,
   onToggleMute,
   onToggleMusic,
+  onChangeMusicTrack,
   onChangeMusicVolume,
   onToggleFullscreen,
   onUpdatePlayerName,
@@ -169,7 +173,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </button>
           </div>
 
-          {/* Stadium Background Music Toggle & Volume Slider */}
+          {/* Stadium Music Player: Arabic Song / English Song Switcher + Volume */}
           <div
             className={`rounded-xl border p-3 transition ${
               musicEnabled && !muted
@@ -190,13 +194,51 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   musicEnabled && !muted ? 'text-[#f3d26b]' : 'text-slate-300'
                 }`}
               >
-                <Music className="h-4 w-4" />
+                <Music className="h-4 w-4 shrink-0" />
                 <span>{t.officialAnthemLabel}</span>
               </span>
-              <span className="rounded bg-black/45 px-2 py-0.5 text-[10px] text-white">
+              <span className="rounded bg-black/55 px-2 py-0.5 text-[10px] text-white">
                 {musicEnabled ? t.anthemOn : t.anthemOff}
               </span>
             </button>
+
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-300">
+              <span>{t.musicTrackLabel}:</span>
+              <span className="truncate font-extrabold text-cyan-200">
+                {musicTrack === 'english' ? t.englishSongTitle : t.arabicSongTitle}
+              </span>
+            </div>
+
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  onChangeMusicTrack('arabic');
+                }}
+                className={`min-h-[34px] rounded-lg border px-2 text-xs font-extrabold transition ${
+                  musicTrack === 'arabic'
+                    ? 'border-[#d4af37] bg-[#d4af37] text-[#07080b]'
+                    : 'border-white/12 bg-black/40 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                {t.arabicSongLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  onChangeMusicTrack('english');
+                }}
+                className={`min-h-[34px] rounded-lg border px-2 text-xs font-extrabold transition ${
+                  musicTrack === 'english'
+                    ? 'border-cyan-300 bg-cyan-400 text-[#041126]'
+                    : 'border-white/12 bg-black/40 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                {t.englishSongLabel}
+              </button>
+            </div>
 
             <div className="mt-2.5 flex items-center gap-2.5">
               <span className="text-[11px] font-bold text-slate-300 whitespace-nowrap">
@@ -252,9 +294,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           {/* Creator & Game Credits */}
           <div className="rounded-xl border border-[#d4af37]/30 bg-gradient-to-br from-[#d4af37]/10 to-transparent p-3.5">
-            <div className="flex items-center gap-2 text-xs font-extrabold text-[#f3d26b]">
-              <ShieldCheck className="h-4 w-4" />
-              <span>{t.gameInfoLabel}</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#f3d26b]">
+                <ShieldCheck className="h-4 w-4" />
+                <span>{t.gameInfoLabel}</span>
+              </div>
+              <img
+                src="/pwa-192x192.png"
+                alt={t.title}
+                className="h-8 w-8 rounded-lg border border-[#d4af37]/65 object-cover"
+              />
             </div>
             <div className="mt-2 space-y-1 text-xs">
               <div className="flex items-center justify-between text-slate-300">
@@ -263,7 +312,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </div>
               <div className="flex items-center justify-between text-slate-400">
                 <span>{t.title}</span>
-                <span className="font-mono text-[11px]">v2.0</span>
+                <span className="font-mono text-[11px]">ELA 2027</span>
               </div>
             </div>
           </div>

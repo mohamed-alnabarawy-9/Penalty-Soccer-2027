@@ -1,6 +1,5 @@
 import salahImg from '../assets/images/salah_stadium_hero_1795803760088.jpg';
 import messiImg from '../assets/images/legend_messi_1795896813396.jpg';
-import ronaldoImg from '../assets/images/legend_ronaldo_1795896814731.jpg';
 import peleImg from '../assets/images/legend_pele_1795896816196.jpg';
 import maradonaImg from '../assets/images/legend_maradona_1795896814913.jpg';
 import ronaldinhoImg from '../assets/images/legend_ronaldinho_1795896815239.jpg';
@@ -30,7 +29,7 @@ export interface LegendSpotlight {
 export const LEGENDS: LegendSpotlight[] = [
   {
     id: 'ronaldo',
-    image: ronaldoImg,
+    image: '/assets/aistudio/1796232751936_96a7b74b.jpg',
     ovr: 98,
     number: 7,
     position: 'CF',

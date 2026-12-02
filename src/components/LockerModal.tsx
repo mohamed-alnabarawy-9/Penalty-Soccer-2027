@@ -162,7 +162,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
     return (
       <div
         key={club.id}
-        className={`flex flex-col justify-between rounded-xl border p-2.5 transition ${
+        className={`flex min-w-[155px] shrink-0 flex-col justify-between rounded-xl border p-2.5 transition ${
           selected
             ? 'border-[#d4af37] bg-[#d4af37]/12'
             : isElite
@@ -278,7 +278,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
             </h2>
             <div className="flex items-center gap-1.5 text-sm font-bold text-[#f3d26b] tabular-nums">
               <Coins className="h-4 w-4 text-[#d4af37]" />
-              <span>{saveData.coins}</span>
+              <span>{saveData.coins.toLocaleString()}</span>
             </div>
           </div>
 
@@ -490,7 +490,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                       }`}
                     >
                       <span>{t.treatInjuryBtn}</span>
-                      <span className="tabular-nums">· {injuryCost}</span>
+                      <span className="tabular-nums">· {injuryCost.toLocaleString()}</span>
                     </button>
                   )}
                 </div>
@@ -527,10 +527,10 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                   </div>
                 </form>
 
-                {/* Upgrade & Recovery Actions */}
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {/* Upgrade & Recovery Actions (Horizontal Scrollable Strip) */}
+                <div className="flex gap-2.5 overflow-x-auto pb-1.5">
                   {/* Shot Power Upgrade */}
-                  <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                  <div className="flex min-w-[180px] flex-1 shrink-0 flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
                     <div>
                       <div className="flex items-center justify-between text-xs font-bold text-slate-300">
                         <span>{t.shotPowerLabel}</span>
@@ -560,14 +560,14 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                       ) : (
                         <>
                           <span>{t.upgradeShotBtn}</span>
-                          <span className="tabular-nums">· {shotCost}</span>
+                          <span className="tabular-nums">· {shotCost.toLocaleString()}</span>
                         </>
                       )}
                     </button>
                   </div>
 
                   {/* Stamina Upgrade */}
-                  <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                  <div className="flex min-w-[180px] flex-1 shrink-0 flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
                     <div>
                       <div className="flex items-center justify-between text-xs font-bold text-slate-300">
                         <span>{t.staminaLabel}</span>
@@ -597,14 +597,14 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                       ) : (
                         <>
                           <span>{t.upgradeStaminaBtn}</span>
-                          <span className="tabular-nums">· {staminaCost}</span>
+                          <span className="tabular-nums">· {staminaCost.toLocaleString()}</span>
                         </>
                       )}
                     </button>
                   </div>
 
                   {/* Fitness Recovery */}
-                  <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                  <div className="flex min-w-[180px] flex-1 shrink-0 flex-col justify-between rounded-xl border border-white/10 bg-white/[0.03] p-3">
                     <div>
                       <div className="flex items-center justify-between text-xs font-bold text-slate-300">
                         <span>{t.fitnessLabel}</span>
@@ -634,7 +634,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                       ) : (
                         <>
                           <span>{t.recoverFitnessBtn}</span>
-                          <span className="tabular-nums">· {recoveryCost}</span>
+                          <span className="tabular-nums">· {recoveryCost.toLocaleString()}</span>
                         </>
                       )}
                     </button>
@@ -761,7 +761,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                             onClick={() => onAcceptTransferOffer(offer.clubId)}
                             className="shrink-0 rounded-lg bg-[#d4af37] px-3 py-2 text-[11px] font-black text-[#07080b] hover:bg-[#f0cd5e] transition"
                           >
-                            {t.acceptOffer} (+{offer.signingBonus})
+                            {t.acceptOffer} (+{offer.signingBonus.toLocaleString()})
                           </button>
                         </div>
                       );
@@ -779,11 +779,11 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                       {t.transferRumorsSub}: {transferNews.roundsRemaining}
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  <div className="flex gap-2 overflow-x-auto pb-1">
                     {transferNews.items.map((item) => (
                       <div
                         key={item.clubId}
-                        className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/40 px-2.5 py-2 text-xs font-bold text-slate-100"
+                        className="flex min-w-[240px] shrink-0 items-center gap-2 rounded-lg border border-white/10 bg-black/40 px-2.5 py-2 text-xs font-bold text-slate-100"
                       >
                         <span
                           className="h-3 w-3 shrink-0 rounded-full border border-white/40"
@@ -798,22 +798,22 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                 </div>
               )}
 
-              {/* Starter Clubs (Free) */}
+              {/* Starter Clubs (Free — Horizontal Strip) */}
               <div>
                 <div className="mb-2 text-xs font-extrabold text-emerald-300">
                   {t.freeAgentTitle}
                 </div>
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="flex gap-2.5 overflow-x-auto pb-1.5">
                   {starterClubs.map(renderClubCard)}
                 </div>
               </div>
 
-              {/* Higher Tier Clubs (Earned via Transfer Market) */}
+              {/* Higher Tier Clubs (Earned via Transfer Market — Horizontal Strip) */}
               <div>
                 <div className="mb-2 text-xs font-bold text-slate-300">
                   {t.eliteTier} & {t.leagueTier}
                 </div>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-5">
+                <div className="flex gap-2.5 overflow-x-auto pb-2">
                   {otherClubs.map(renderClubCard)}
                 </div>
               </div>
@@ -923,7 +923,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                         )}
                         <div className="text-xs font-bold text-slate-200 tabular-nums">
                           {t.yourFinalRank}: #{reward.rank} ·{' '}
-                          {t.seasonRewardEarned}: +{reward.coins} {t.coins}
+                          {t.seasonRewardEarned}: +{reward.coins.toLocaleString()} {t.coins}
                           {reward.promoted && (
                             <span className="ms-2 rounded bg-emerald-500/25 px-2 py-0.5 text-[10px] font-black text-emerald-300">
                               ↑ {t.promotionZoneLabel}
@@ -1188,7 +1188,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                   <Calendar className="h-3.5 w-3.5" />
                   <span>{t.weeklyMissionsTitle}</span>
                 </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="flex gap-2.5 overflow-x-auto pb-1.5">
                   {WEEKLY_MISSIONS.map((mission) => {
                     const prog = getMissionProgress(saveData, mission);
                     const completed = prog.current >= prog.target;
@@ -1201,7 +1201,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                     return (
                       <div
                         key={mission.id}
-                        className={`flex flex-col justify-between gap-2 rounded-xl border p-3 ${
+                        className={`flex min-w-[260px] shrink-0 flex-col justify-between gap-2 rounded-xl border p-3 ${
                           ready
                             ? 'border-[#d4af37] bg-[#d4af37]/15'
                             : claimed
@@ -1219,7 +1219,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                             </div>
                           </div>
                           <span className="shrink-0 rounded bg-white/10 px-2 py-0.5 text-[11px] font-black text-[#f3d26b] tabular-nums">
-                            +{mission.reward}
+                            +{mission.reward.toLocaleString()}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
@@ -1273,7 +1273,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                   <Sparkles className="h-3.5 w-3.5" />
                   <span>{t.seasonalMissionsTitle}</span>
                 </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="flex gap-2.5 overflow-x-auto pb-1.5">
                   {SEASONAL_MISSIONS.map((mission) => {
                     const prog = getMissionProgress(saveData, mission);
                     const completed = prog.current >= prog.target;
@@ -1286,7 +1286,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                     return (
                       <div
                         key={mission.id}
-                        className={`flex flex-col justify-between gap-2 rounded-xl border p-3 ${
+                        className={`flex min-w-[260px] shrink-0 flex-col justify-between gap-2 rounded-xl border p-3 ${
                           ready
                             ? 'border-[#d4af37] bg-[#d4af37]/15'
                             : claimed
@@ -1304,7 +1304,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                             </div>
                           </div>
                           <span className="shrink-0 rounded bg-white/10 px-2 py-0.5 text-[11px] font-black text-[#f3d26b] tabular-nums">
-                            +{mission.reward}
+                            +{mission.reward.toLocaleString()}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2">
@@ -1381,8 +1381,8 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                 )}
               </div>
 
-              {/* Sorted Career Achievement Cards: Claimable -> In Progress -> Claimed */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {/* Sorted Career Achievement Cards (Horizontal Strip) */}
+              <div className="flex gap-2.5 overflow-x-auto pb-2">
                 {[...ACHIEVEMENTS]
                   .sort((a, b) => {
                     const aUn = saveData.unlockedAchievements.includes(a.id);
@@ -1406,7 +1406,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                     return (
                       <div
                         key={ach.id}
-                        className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition ${
+                        className={`flex min-w-[270px] shrink-0 flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition ${
                           readyToClaim
                             ? 'border-[#d4af37] bg-[#d4af37]/15 shadow-[0_0_20px_rgba(212,175,55,0.16)]'
                             : claimed
@@ -1450,7 +1450,7 @@ export const LockerModal: React.FC<LockerModalProps> = ({
                                 : 'bg-white/5 text-slate-300'
                             }`}
                           >
-                            <Coins className="h-3 w-3" />+{ach.reward}
+                            <Coins className="h-3 w-3" />+{ach.reward.toLocaleString()}
                           </span>
                         </div>
 

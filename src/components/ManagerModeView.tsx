@@ -3,25 +3,20 @@ import {
   Activity,
   ArrowLeft,
   Award,
-  BarChart3,
   Briefcase,
   Building2,
-  CalendarClock,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Coins,
   Cpu,
   Dumbbell,
   Eye,
-  FastForward,
-  Flame,
   Lock,
-  Megaphone,
   MessageSquare,
   Move,
-  Pause,
   Play,
   RefreshCw,
   Search,
@@ -29,9 +24,9 @@ import {
   Shield,
   ShieldCheck,
   Shirt,
+  SkipForward,
   Sparkles,
   Star,
-  TrendingUp,
   Unlock,
   UserCheck,
   Users,
@@ -46,31 +41,21 @@ import {
   FORMATION_PRESETS,
   getSearchableLeaguePlayers,
   MANAGER_INITIAL_OFFERS,
-  MANAGER_PRESS_CHOICES,
   pickHarderClubOffer,
-  STARTER_MANAGER_MAX_RATING,
 } from '../data/managerData';
 import { soundEngine } from '../game/sound';
-import { Language, WeatherType } from '../types/game';
+import { Language } from '../types/game';
 import {
   ManagerCareerState,
   ManagerCompetitionKey,
-  ManagerMatchEvent,
-  ManagerPerformanceEntry,
   ManagerPlayer,
   ManagerPlayerInstruction,
   ManagerPlayStyle,
   ManagerPosition,
   ManagerTransferTarget,
 } from '../types/manager';
-import {
-  analyzeHalftimeSpeech,
-  analyzeLiveTouchlineCommand,
-  analyzePlayerDialogue,
-  analyzePressStatement,
-  analyzeTrainingDirective,
-} from '../utils/managerNlu';
-import { ManagerPitchCanvas } from './ManagerPitchCanvas';
+import { analyzePlayerDialogue } from '../utils/managerNlu';
+import { MatchBroadcastView } from './MatchBroadcastView';
 import { PlayerHouseNegotiationModal } from './PlayerHouseNegotiationModal';
 
 interface ManagerModeViewProps {
@@ -86,9 +71,18 @@ type ManagerTopSection =
   | 'lineup'
   | 'tactics'
   | 'training'
-  | 'performance'
   | 'market';
-type ManagerScreen = 'hub' | 'match' | 'training' | 'report';
+type ManagerScreen = 'hub' | 'broadcast' | 'report';
+
+const TRAINING_DURATION_MS = 60 * 60 * 1000;
+
+function formatTrainingHMS(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
 function getPosBadgeClass(pos: ManagerPosition): string {
   switch (pos) {
@@ -133,13 +127,56 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
   const [presetIdx, setPresetIdx] = useState(0);
   const [lineupEditUnlocked, setLineupEditUnlocked] = useState(true);
   const [benchDrawerOpen, setBenchDrawerOpen] = useState(false);
-  const [trainingFade, setTrainingFade] = useState<'idle' | 'out' | 'in'>('idle');
+  const [playFade, setPlayFade] = useState<'idle' | 'out' | 'in'>('idle');
+  const [matchChoiceOpen, setMatchChoiceOpen] = useState(false);
+  const [trainingPosFilter, setTrainingPosFilter] = useState<'ALL' | ManagerPosition>('ALL');
+  const [trainingNowMs, setTrainingNowMs] = useState<number>(() => Date.now());
   const [sectionFade, setSectionFade] = useState<'idle' | 'out' | 'in'>('idle');
   const [sectionFadeLabel, setSectionFadeLabel] = useState<string | null>(null);
   const sectionOutTimerRef = useRef<number | null>(null);
   const sectionInTimerRef = useRef<number | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [showClubSwitcher, setShowClubSwitcher] = useState(false);
+
+  const activeTrainingsMap = useMemo(() => {
+    const map: Partial<
+      Record<ManagerPosition, { playerId: string; startedAt: number; endsAt: number }>
+    > = {
+      ...(career.activeTrainings || {}),
+    };
+    if (career.activeTraining) {
+      const legacyPlayer = career.squad.find(
+        (p) => p.id === career.activeTraining?.playerId
+      );
+      if (legacyPlayer && !map[legacyPlayer.position]) {
+        map[legacyPlayer.position] = career.activeTraining;
+      }
+    }
+    return map;
+  }, [career.activeTrainings, career.activeTraining, career.squad]);
+
+  const activeTrainingSlots = useMemo(
+    () =>
+      (['FWD', 'MID', 'DEF', 'GK'] as const).map((pos) => {
+        const slot = activeTrainingsMap[pos] || null;
+        const player = slot
+          ? career.squad.find((p) => p.id === slot.playerId) || null
+          : null;
+        return { pos, slot, player };
+      }),
+    [activeTrainingsMap, career.squad]
+  );
+
+  const activeTrainingCount = activeTrainingSlots.filter((s) => Boolean(s.slot)).length;
+
+  useEffect(() => {
+    if (activeTrainingCount === 0) return;
+    setTrainingNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setTrainingNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeTrainingCount]);
 
   useEffect(() => {
     if (section !== 'home' || screen !== 'hub' || pausedLegendSlide || selectedLegendIdx !== null) {
@@ -205,12 +242,8 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     y: number;
   } | null>(null);
 
-  // Free-Text Dialogue & Training State
+  // Free-Text Player Dialogue State
   const [dialogueInput, setDialogueInput] = useState('');
-  const [trainingPrompt, setTrainingPrompt] = useState('');
-  const [refInput, setRefInput] = useState({ x: 0, y: 0 });
-  const [whistleCount, setWhistleCount] = useState(0);
-  const [drillsDone, setDrillsDone] = useState(0);
 
   // Market Search & Club Filter
   const [marketSearch, setMarketSearch] = useState('');
@@ -218,42 +251,11 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
   const [negotiateTarget, setNegotiateTarget] =
     useState<ManagerTransferTarget | null>(null);
 
-  // Match Simulation State
-  const [matchPaused, setMatchPaused] = useState(false);
-  const [matchSpeed, setMatchSpeed] = useState<1 | 2>(1);
-  const [liveSideTab, setLiveSideTab] = useState<'tactics' | 'formation' | 'feed'>('tactics');
-  const [liveOrderInput, setLiveOrderInput] = useState('');
-  const [liveOrderBanner, setLiveOrderBanner] = useState<{
-    text: string;
-    nonce: number;
-  } | null>(null);
-  const [breakOpen, setBreakOpen] = useState(false);
-  const [halftimeOpen, setHalftimeOpen] = useState(false);
-  const [halftimeSpeechInput, setHalftimeSpeechInput] = useState('');
-  const [halftimeResumedNonce, setHalftimeResumedNonce] = useState(0);
-  const [breakSubOutId, setBreakSubOutId] = useState<string>('');
-  const [breakSubInId, setBreakSubInId] = useState<string>('');
-  const [breakChatInput, setBreakChatInput] = useState('');
-  const [matchMinute, setMatchMinute] = useState(0);
-  const [stoppageExtra, setStoppageExtra] = useState(0);
-  const [matchHomeScore, setMatchHomeScore] = useState(0);
-  const [matchAwayScore, setMatchAwayScore] = useState(0);
-  const [matchWeather, setMatchWeather] = useState<WeatherType>('clear');
-  const [matchEvents, setMatchEvents] = useState<ManagerMatchEvent[]>([]);
-  const [crucialPrompt, setCrucialPrompt] = useState<{
-    minute: number;
-    titleAr: string;
-    titleEn: string;
-    descAr: string;
-    descEn: string;
-  } | null>(null);
-  const [pressFreeInput, setPressFreeInput] = useState('');
   const [lastReport, setLastReport] = useState<{
     homeScore: number;
     awayScore: number;
     mvpName: string;
     budgetEarned: number;
-    pressAnswered: boolean;
   } | null>(null);
 
   const showToast = (msg: string) => {
@@ -685,201 +687,110 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     );
   };
 
-  // Rest Days Simulation (2–4 Days)
-  const handleSimulateRestDays = (days: 2 | 3 | 4) => {
-    soundEngine.playClick();
-    const updatedSquad: ManagerPlayer[] = career.squad.map((p): ManagerPlayer => {
-      const rem = Math.max(0, p.injuryDaysLeft - days);
-      return {
-        ...p,
-        stamina: Math.min(100, p.stamina + days * 7),
-        morale: Math.min(100, p.morale + 2),
-        injuryDaysLeft: rem,
-        injury: rem === 0 ? ('healthy' as const) : p.injury,
-      };
-    });
+  // Personal 1-Hour Per-Player Training (Strictly 1 Player Per Position: FWD / MID / DEF / GK)
+  const handleStartPlayerTraining = (playerId: string) => {
+    const target = career.squad.find((p) => p.id === playerId);
+    if (!target || target.rating >= 99) return;
+    const pos = target.position;
+    if (activeTrainingsMap[pos]) {
+      const posNameAr =
+        pos === 'FWD'
+          ? 'الهجوم'
+          : pos === 'MID'
+          ? 'الوسط'
+          : pos === 'DEF'
+          ? 'الدفاع'
+          : 'الحراس';
+      showToast(
+        isRtl
+          ? `مركز ${posNameAr} مشغول حالياً — لاعب واحد فقط في كل مركز`
+          : `${pos} training slot is busy — only 1 player per position`
+      );
+      return;
+    }
+    soundEngine.playWhistle();
+    const startedAt = Date.now();
+    const endsAt = startedAt + TRAINING_DURATION_MS;
     onUpdateCareer({
       ...career,
-      restDaysRemaining: days,
-      teamSpirit: Math.min(100, career.teamSpirit + 3),
-      squad: updatedSquad,
+      activeTraining: null,
+      activeTrainings: {
+        ...activeTrainingsMap,
+        [pos]: { playerId, startedAt, endsAt },
+      },
     });
     showToast(
       isRtl
-        ? `تم جدولة ${days} أيام راحة واستشفاء — ارتفعت اللياقة!`
-        : `Scheduled ${days} rest days — squad stamina recovered!`
+        ? `بدأ تدريب ${target.nameAr} (${pos}) لمدة ساعة`
+        : `Started 1-hour training for ${target.nameEn} (${pos})`
     );
   };
 
-  // Start Training Scrimmage
-  const handleStartTrainingSession = (customText?: string) => {
-    const directive = (customText ?? trainingPrompt).trim() || 'تقسيمة ضغط عالي';
-    const parsed = analyzeTrainingDirective(directive);
-    soundEngine.playWhistle();
-
-    const nowTs = Date.now();
-    onUpdateCareer({
-      ...career,
-      scrimmageFocusType: parsed.focusType,
-      trainingNoteAr: parsed.focusLabelAr,
-      trainingNoteEn: parsed.focusLabelEn,
-      teamSpirit: Math.min(100, career.teamSpirit + parsed.spiritDelta),
-      chatLog: [
-        ...career.chatLog.slice(-14),
-        {
-          id: `tr-mgr-${nowTs}`,
-          sender: 'manager',
-          authorNameAr: 'المدير الفني',
-          authorNameEn: 'Manager',
-          textAr: directive,
-          textEn: directive,
-          timestamp: nowTs,
-        },
-        {
-          id: `tr-ast-${nowTs + 1}`,
-          sender: 'assistant',
-          authorNameAr: 'المدرب المساعد',
-          authorNameEn: 'Assistant',
-          textAr: parsed.assistantReplyAr,
-          textEn: parsed.assistantReplyEn,
-          timestamp: nowTs + 1,
-        },
-      ],
-    });
-    setTrainingFade('out');
-    window.setTimeout(() => {
-      setDrillsDone(0);
-      setScreen('training');
-      setTrainingFade('in');
-      window.setTimeout(() => setTrainingFade('idle'), 300);
-    }, 260);
-  };
-
-  const handleFinishTrainingSession = (completedCount: number) => {
+  const handleClaimPlayerTraining = (pos: ManagerPosition) => {
+    const active = activeTrainingsMap[pos];
+    if (!active) return;
+    if (Date.now() < active.endsAt) {
+      showToast(
+        isRtl
+          ? 'لم تنتهِ ساعة التدريب بعد'
+          : 'Training hour has not completed yet'
+      );
+      return;
+    }
+    const nextTrainings = { ...activeTrainingsMap };
+    delete nextTrainings[pos];
+    const target = career.squad.find((p) => p.id === active.playerId);
+    if (!target) {
+      onUpdateCareer({
+        ...career,
+        activeTraining: null,
+        activeTrainings: nextTrainings,
+      });
+      return;
+    }
+    const apt = target.aptitude ?? 0.72;
+    const ovrGain = apt >= 0.75 || Math.random() < apt ? 2 : 1;
+    const updatedSquad = career.squad.map((p): ManagerPlayer =>
+      p.id === target.id
+        ? {
+            ...p,
+            rating: Math.min(99, p.rating + ovrGain),
+            sharpness: Math.min(100, p.sharpness + 10),
+            marketValue: Math.round(p.marketValue + ovrGain * 15_000),
+          }
+        : p
+    );
     soundEngine.playVictory();
-    const gain = Math.min(12, Math.max(4, completedCount * 4));
-    const nextSpirit = Math.min(100, career.teamSpirit + 4);
-    const updatedSquad: ManagerPlayer[] = career.squad.map((p): ManagerPlayer => ({
-      ...p,
-      sharpness: Math.min(100, p.sharpness + gain),
-      stamina: Math.max(48, p.stamina - 4),
-    }));
-    const trainingEntry: ManagerPerformanceEntry = {
-      id: `perf-tr-${Date.now()}`,
-      kind: 'training',
-      seasonNumber: career.seasonNumber,
-      matchday: career.matchday,
-      playStyle: career.playStyle,
-      mvpName: '',
-      teamSpiritAfter: nextSpirit,
-      boardConfidenceAfter: career.boardConfidence,
-      ratingScore: Math.min(10, Number((7.1 + completedCount * 0.45).toFixed(1))),
-      summaryAr: `حصة تدريبية (${career.trainingNoteAr}) · +${gain}% جاهزية وتناغم`,
-      summaryEn: `Training drill (${career.trainingNoteEn}) · +${gain}% sharpness`,
-      timestamp: Date.now(),
-    };
     onUpdateCareer({
       ...career,
-      restDaysRemaining: Math.max(0, career.restDaysRemaining - 1),
-      teamSpirit: nextSpirit,
+      activeTraining: null,
+      activeTrainings: nextTrainings,
       squad: updatedSquad,
-      performanceLog: [trainingEntry, ...(career.performanceLog || [])].slice(0, 40),
     });
-    setScreen('hub');
     showToast(
       isRtl
-        ? `انتهت التقسيمة (+${gain}% جاهزية وتناغم)!`
-        : `Scrimmage finished (+${gain}% tactical sharpness)!`
+        ? `اكتمل تدريب ${target.nameAr}! تطور +${ovrGain} OVR`
+        : `${target.nameEn} finished training! +${ovrGain} OVR`
     );
   };
 
-  // Start Live Match
-  const handleStartMatch = (comp: ManagerCompetitionKey) => {
-    if (career.restDaysRemaining > 0) {
-      showToast(
-        isRtl
-          ? 'توجد أيام راحة مجدولة حالياً — تدرب اليوم أو أكمل الاستشفاء'
-          : 'Rest days active — run training or rest first'
-      );
-      return;
-    }
+  // Start Live Broadcast Match with Smooth Black Fade
+  const handleLaunchBroadcast = (comp: ManagerCompetitionKey) => {
     soundEngine.playWhistle();
-    const weathers: WeatherType[] = ['clear', 'cold', 'windy', 'rain', 'snow'];
-    setMatchWeather(weathers[Math.floor(Math.random() * weathers.length)]);
-    setMatchMinute(0);
-    setStoppageExtra(0);
-    setMatchHomeScore(0);
-    setMatchAwayScore(0);
-    setMatchEvents([]);
-    setCrucialPrompt(null);
-    setHalftimeOpen(false);
-    setBreakOpen(false);
-    setMatchPaused(false);
-    setMatchSpeed(1);
-    setLiveSideTab('tactics');
-    setBreakSubOutId(starters[2]?.id || starters[0]?.id || '');
-    setBreakSubInId(bench[0]?.id || '');
+    setMatchChoiceOpen(false);
+    setPlayFade('out');
     onUpdateCareer({ ...career, activeCompetition: comp });
-    setScreen('match');
+    window.setTimeout(() => {
+      setScreen('broadcast');
+      setPlayFade('in');
+      window.setTimeout(() => setPlayFade('idle'), 350);
+    }, 360);
   };
 
-  // Instant Touchline Command Execution (Match & Training)
-  const handleQuickLiveOrder = (rawCmd: string) => {
-    const cmdText = rawCmd.trim();
-    if (!cmdText) return;
-    soundEngine.playWhistle();
-    const res = analyzeLiveTouchlineCommand(cmdText);
-    const updatedSquad: ManagerPlayer[] = res.squadInstructionOverride
-      ? career.squad.map((p): ManagerPlayer =>
-          p.starter && p.position !== 'GK'
-            ? { ...p, instruction: res.squadInstructionOverride! }
-            : p
-        )
-      : career.squad;
-
-    onUpdateCareer({
-      ...career,
-      playStyle: res.playStyle ?? career.playStyle,
-      teamMentality: res.teamMentality ?? career.teamMentality,
-      defensiveLine: res.defensiveLine ?? career.defensiveLine,
-      pressingIntensity: res.pressingIntensity ?? career.pressingIntensity,
-      passingStyle: res.passingStyle ?? career.passingStyle,
-      pitchWidth: res.pitchWidth ?? career.pitchWidth,
-      tempo: res.tempo ?? career.tempo,
-      squad: updatedSquad,
-    });
-
-    const msg = isRtl ? res.ackAr : res.ackEn;
-    setLiveOrderBanner({ text: msg, nonce: Date.now() });
-    setLiveOrderInput('');
-    if (screen === 'match') {
-      setMatchEvents((prev) =>
-        [
-          {
-            minute: matchMinute,
-            type: 'crucial' as const,
-            team: 'home' as const,
-            textAr: `أمر من المدير الفني: ${res.ackAr}`,
-            textEn: `Manager Order: ${res.ackEn}`,
-          },
-          ...prev,
-        ].slice(0, 16)
-      );
-    }
-    showToast(msg);
-  };
-
-  // Skip Match Before Playing (Instant Tactical Sim -> +100 Points)
+  // Skip Match (Smooth Black Fade -> Instant Tactical Sim -> Result & Dues)
   const handleSkipMatch = (comp: ManagerCompetitionKey) => {
-    if (career.restDaysRemaining > 0) {
-      showToast(
-        isRtl
-          ? 'توجد أيام راحة مجدولة حالياً — تدرب اليوم أو أكمل الاستشفاء'
-          : 'Rest days active — run training or rest first'
-      );
-      return;
-    }
     soundEngine.playWhistle();
+    setMatchChoiceOpen(false);
     const avgStarterOvr =
       starters.reduce((acc, p) => acc + p.rating, 0) / Math.max(1, starters.length);
     const spiritBoost = (career.teamSpirit - 70) * 0.14;
@@ -906,7 +817,12 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
       starters.find((p) => p.position === 'MID') ||
       starters[0];
 
-    handleFinishMatch(hScore, aScore, mvpCandidate?.id || '', comp);
+    setPlayFade('out');
+    window.setTimeout(() => {
+      handleFinishMatch(hScore, aScore, mvpCandidate?.id || '', comp);
+      setPlayFade('in');
+      window.setTimeout(() => setPlayFade('idle'), 350);
+    }, 360);
   };
 
   // Player Chat / NLU Response
@@ -989,72 +905,14 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     showToast(isRtl ? opt.replyAr : opt.replyEn);
   };
 
-  // Mid-Match Substitution in Break Modal
-  const handleMidMatchSubstitution = () => {
-    if (!breakSubOutId || !breakSubInId || breakSubOutId === breakSubInId) return;
-    const outP = career.squad.find((p) => p.id === breakSubOutId);
-    const inP = career.squad.find((p) => p.id === breakSubInId);
-    if (!outP || !inP || !outP.starter || inP.starter) return;
-
-    const updatedSquad: ManagerPlayer[] = career.squad.map((p): ManagerPlayer => {
-      if (p.id === outP.id) return { ...p, starter: false, slotIndex: -1 };
-      if (p.id === inP.id)
-        return {
-          ...p,
-          starter: true,
-          slotIndex: outP.slotIndex,
-          pitchX: outP.pitchX,
-          pitchY: outP.pitchY,
-        };
-      return p;
-    });
-    soundEngine.playClick();
-    onUpdateCareer({ ...career, squad: updatedSquad });
-    showToast(
-      isRtl
-        ? `تبديل جاهز: نزول ${inP.nameAr} مكان ${outP.nameAr}`
-        : `Sub ready: ${inP.nameEn} on for ${outP.nameEn}`
-    );
-  };
-
-  const handleHalftimeSpeechSubmit = () => {
-    const speech =
-      halftimeSpeechInput.trim() ||
-      (matchHomeScore < matchAwayScore
-        ? 'اضغطوا للأمام ولازم نقلب النتيجة'
-        : 'حافظوا على التركيز والانضباط الدفاعي');
-    const res = analyzeHalftimeSpeech(speech, matchHomeScore, matchAwayScore);
-    soundEngine.playWhistle();
-    onUpdateCareer({
-      ...career,
-      teamSpirit: Math.max(25, Math.min(100, career.teamSpirit + res.spiritDelta)),
-      teamMentality: res.mentalityHint ?? career.teamMentality,
-    });
-    setMatchEvents((prev) => [
-      {
-        minute: 45,
-        type: 'halftime',
-        team: 'home',
-        textAr: res.squadReactionAr,
-        textEn: res.squadReactionEn,
-      },
-      ...prev,
-    ]);
-    setHalftimeSpeechInput('');
-    setHalftimeOpen(false);
-    setMatchPaused(false);
-    setHalftimeResumedNonce((n) => n + 1);
-  };
-
-  // Budget Services
+  // Budget Services (Tactics Integration, In Thousands)
   const handleBudgetService = (
-    service: 'secret_tactics' | 'secret_training' | 'analysis' | 'unlock_window'
+    service: 'secret_tactics' | 'secret_training' | 'analysis'
   ) => {
     const costs: Record<typeof service, number> = {
-      secret_tactics: 150,
-      secret_training: 120,
-      analysis: 100,
-      unlock_window: 200,
+      secret_tactics: 150_000,
+      secret_training: 120_000,
+      analysis: 100_000,
     };
     const cost = costs[service];
     if (career.budget < cost) {
@@ -1078,21 +936,14 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
           sharpness: Math.min(100, p.sharpness + 8),
         })),
       });
-    } else if (service === 'analysis') {
+    } else {
       onUpdateCareer({
         ...career,
         budget: career.budget - cost,
         opponentAnalysisActive: true,
       });
-    } else {
-      onUpdateCareer({
-        ...career,
-        budget: career.budget - cost,
-        transferWindow: currentWindow === 'closed' ? 'winter' : currentWindow,
-        transfersSignedThisWindow: 0,
-      });
     }
-    showToast(isRtl ? 'تم تفعيل الخدمة بميزانية النادي!' : 'Service activated!');
+    showToast(isRtl ? 'تم تفعيل الخدمة بنجاح!' : 'Service activated!');
   };
 
   const handleFinishMatch = (
@@ -1104,8 +955,8 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     const activeComp = overrideComp ?? career.activeCompetition;
     const won = hScore > aScore;
     const draw = hScore === aScore;
-    // Dynamic rewards: Win +100, Draw +50, Loss +10
-    const winBonus = won ? 100 : draw ? 50 : 10;
+    // Dynamic rewards in thousands: Win +100,000, Draw +50,000, Loss +10,000
+    const winBonus = won ? 100_000 : draw ? 50_000 : 10_000;
     const mvp =
       career.squad.find((p) => p.id === mvpId) || starters[9] || starters[10] || starters[0];
 
@@ -1184,8 +1035,8 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     const updatedSquad: ManagerPlayer[] = career.squad.map((p): ManagerPlayer => {
       const scoredBy = won && p.id === mvp?.id ? 1 : 0;
       const newVal = Math.max(
-        90,
-        Math.round(p.marketValue + (won ? 6 : -3) + scoredBy * 10)
+        90_000,
+        Math.round(p.marketValue + (won ? 6_000 : -3_000) + scoredBy * 10_000)
       );
       return {
         ...p,
@@ -1199,29 +1050,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     });
 
     const offer = pickHarderClubOffer(career.clubId, nextConf, nextSpirit);
-    const matchEntry: ManagerPerformanceEntry = {
-      id: `perf-match-${Date.now()}`,
-      kind: 'match',
-      seasonNumber: career.seasonNumber,
-      matchday: career.matchday,
-      competition: activeComp,
-      opponentNameAr: opponent.nameAr,
-      opponentNameEn: opponent.nameEn,
-      homeScore: hScore,
-      awayScore: aScore,
-      result: won ? 'W' : draw ? 'D' : 'L',
-      weather: matchWeather,
-      playStyle: career.playStyle,
-      mvpName: isRtl ? mvp?.nameAr || '' : mvp?.nameEn || '',
-      teamSpiritAfter: nextSpirit,
-      boardConfidenceAfter: nextConf,
-      ratingScore: Number(
-        Math.min(10, Math.max(4.5, (won ? 8.3 : draw ? 6.9 : 5.6) + (hScore - aScore) * 0.35)).toFixed(1)
-      ),
-      summaryAr: `${won ? 'فوز' : draw ? 'تعادل' : 'هزيمة'} أمام ${opponent.nameAr} (${hScore} - ${aScore})`,
-      summaryEn: `${won ? 'Win' : draw ? 'Draw' : 'Loss'} vs ${opponent.nameEn} (${hScore} - ${aScore})`,
-      timestamp: Date.now(),
-    };
+    const unlockedTransfers = Boolean(career.seasonEndedOfferUnlocked) || seasonFinished;
 
     soundEngine.playCoin();
     onUpdateCareer({
@@ -1229,6 +1058,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
       activeCompetition: activeComp,
       seasonNumber: nextSeasonNumber,
       matchday: nextMatchday,
+      restDaysRemaining: 0,
       budget: career.budget + winBonus,
       teamSpirit: nextSpirit,
       boardConfidence: nextConf,
@@ -1243,27 +1073,21 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
       competitions: finalComp,
       trophies: newTrophies,
       squad: updatedSquad,
-      performanceLog: [matchEntry, ...(career.performanceLog || [])].slice(0, 40),
       pendingClubOffer: offer,
+      seasonEndedOfferUnlocked: unlockedTransfers,
     });
 
-    setMatchPaused(false);
-    setBreakOpen(false);
-    setHalftimeOpen(false);
-    setCrucialPrompt(null);
     setLastReport({
       homeScore: hScore,
       awayScore: aScore,
       mvpName: isRtl ? mvp?.nameAr || '' : mvp?.nameEn || '',
       budgetEarned: winBonus,
-      pressAnswered: false,
     });
-    setPressFreeInput('');
     setScreen('report');
     showToast(
       isRtl
-        ? `انتهت المباراة! حصلت على +${winBonus} عملة مكافأة!`
-        : `Match finished! Earned +${winBonus} coins!`
+        ? `انتهت المباراة! حصلت على +${winBonus.toLocaleString()} عملة مكافأة!`
+        : `Match finished! Earned +${winBonus.toLocaleString()} coins!`
     );
   };
 
@@ -1431,8 +1255,8 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                               </div>
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-lg bg-emerald-500/20 px-2 py-1 text-[11px] font-black text-emerald-300">
-                            💰 {offer.offeredBudget}
+                          <span className="shrink-0 rounded-lg bg-emerald-500/20 px-2 py-1 text-[11px] font-black text-emerald-300 tabular-nums">
+                            💰 {offer.offeredBudget.toLocaleString()}
                           </span>
                         </div>
 
@@ -1487,14 +1311,23 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
         const teamOvr = Math.round(
           starters.reduce((acc, p) => acc + p.rating, 0) / Math.max(1, starters.length)
         );
-        const harmony = Math.round(
-          career.teamSpirit * 0.65 +
-            (starters.reduce((a, p) => a + p.sharpness, 0) / Math.max(1, starters.length)) * 0.35
-        );
-        const playedCount = career.competitions.leaguePlayed;
-        const winRate =
-          playedCount > 0 ? Math.round((career.competitions.leagueWon / playedCount) * 100) : 0;
         const activePreset = FORMATION_PRESETS[presetIdx] || FORMATION_PRESETS[0];
+        const canSwitchClub = Boolean(
+          career.seasonEndedOfferUnlocked && career.pendingClubOffer
+        );
+
+        const handleOpenClubOfferModal = () => {
+          soundEngine.playClick();
+          if (!canSwitchClub) {
+            showToast(
+              isRtl
+                ? 'الانتقال لنادٍ آخر يُفتح فقط بعد انتهاء الموسم ووصول عرض رسمي'
+                : 'Club transfers open only after season end with an official offer'
+            );
+            return;
+          }
+          setShowClubSwitcher(true);
+        };
 
         if (section === 'home') {
           const currentLegend = LEGENDS[legendIdx];
@@ -1513,23 +1346,17 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                 paddingBottom: 'max(0.45rem, env(safe-area-inset-bottom))',
               }}
             >
-              {/* Floodlit Pitch Turf Backdrop (Identical to Main Menu) */}
+              {/* Crisp Floodlit Pitch Backdrop (Zero Bottom Banding) */}
               <div
                 className="pointer-events-none absolute inset-0"
                 style={{
                   background:
-                    'radial-gradient(circle at 50% 42%, rgba(16, 185, 129, 0.2), transparent 58%), radial-gradient(circle at 18% 76%, rgba(56, 189, 248, 0.14), transparent 45%), radial-gradient(circle at 86% 76%, rgba(234, 179, 8, 0.12), transparent 45%)',
+                    'radial-gradient(circle at 50% 38%, rgba(16, 185, 129, 0.16), transparent 56%)',
                 }}
               />
-              <div
-                className="pointer-events-none absolute inset-x-4 top-[14%] bottom-[22%] rounded-2xl border border-emerald-400/20 opacity-45"
-                style={{
-                  backgroundImage:
-                    'repeating-linear-gradient(90deg, rgba(16, 185, 129, 0.08) 0 48px, rgba(6, 78, 59, 0.06) 48px 96px)',
-                }}
-              >
-                <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/20" />
-                <div className="absolute top-1/2 left-1/2 h-28 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/20" />
+              <div className="pointer-events-none absolute inset-x-4 top-[13%] bottom-[30%] rounded-2xl border border-emerald-400/20 bg-[#051a2e]/55">
+                <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-white/15" />
+                <div className="absolute top-1/2 left-1/2 h-28 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/15" />
               </div>
 
               {/* TOP BAR MATCHING MAIN MENU */}
@@ -1549,9 +1376,16 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     </span>
                   </div>
 
-                  <h1 className="truncate text-xs font-black tracking-tight text-white sm:text-sm">
-                    {isRtl ? `المدير الفني · ${club.shortAr}` : `Manager · ${club.shortEn}`}
-                  </h1>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <img
+                      src="/pwa-192x192.png"
+                      alt="Egyptian League Arena"
+                      className="h-7 w-7 shrink-0 rounded-lg border border-[#d4af37]/75 object-cover shadow"
+                    />
+                    <h1 className="truncate text-xs font-black tracking-tight text-white sm:text-sm">
+                      {isRtl ? `Egyptian League Arena · ${club.shortAr}` : `Egyptian League Arena · ${club.shortEn}`}
+                    </h1>
+                  </div>
                 </div>
 
                 {/* Center Segmented Nav Strip */}
@@ -1564,13 +1398,18 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      setShowClubSwitcher(true);
-                    }}
-                    className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-white/10 transition whitespace-nowrap"
+                    onClick={handleOpenClubOfferModal}
+                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold transition whitespace-nowrap ${
+                      canSwitchClub
+                        ? 'text-emerald-200 hover:bg-white/10'
+                        : 'text-slate-300/75 hover:bg-white/10'
+                    }`}
                   >
-                    <Building2 className="h-3.5 w-3.5 text-cyan-300" />
+                    {canSwitchClub ? (
+                      <Building2 className="h-3.5 w-3.5 text-emerald-300" />
+                    ) : (
+                      <Lock className="h-3.5 w-3.5 text-amber-300/80" />
+                    )}
                     <span>{isRtl ? 'الأندية' : 'Clubs'}</span>
                   </button>
                   <button
@@ -1582,22 +1421,15 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-white/10 transition whitespace-nowrap"
                   >
                     <ChevronRight className={`h-3.5 w-3.5 text-[#facc15] ${!isRtl ? 'rotate-180' : ''}`} />
-                    <span>{isRtl ? 'الرجوع لضربات الجزاء' : 'Back to Penalties'}</span>
+                    <span>{t.back}</span>
                   </button>
                 </nav>
 
-                {/* Right Club & Spirit Pill */}
+                {/* Right Club Pill */}
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <div className="hidden items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-950/60 px-2.5 py-1 text-[11px] font-black text-emerald-200 tabular-nums md:flex">
-                    <Flame className="h-3.5 w-3.5 text-emerald-300" />
-                    <span>{harmony}%</span>
-                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      setShowClubSwitcher(true);
-                    }}
+                    onClick={handleOpenClubOfferModal}
                     className="flex h-9 items-center gap-1.5 rounded-full border border-[#d4af37]/50 bg-black/50 px-3 text-xs font-extrabold text-[#f3d26b] hover:bg-[#d4af37]/20 transition whitespace-nowrap"
                   >
                     <span
@@ -1813,9 +1645,9 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                 </button>
               </section>
 
-              {/* BOTTOM MANAGER CHOICES DOCK (IDENTICAL VISUAL SPIRIT TO MAIN MENU) */}
+              {/* BOTTOM MANAGER CHOICES DOCK (5 CLEAN SLOTS MATCHING MAIN MENU) */}
               <footer className="relative z-10 mx-auto w-full max-w-6xl">
-                <div dir="ltr" className="grid grid-cols-6 items-end gap-1.5 sm:gap-2.5">
+                <div dir="ltr" className="grid grid-cols-5 items-end gap-1.5 sm:gap-2.5">
                   {/* 1. Market */}
                   <button
                     type="button"
@@ -1845,33 +1677,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     </span>
                   </button>
 
-                  {/* 2. Harmony & Performance (Separated from Lineup!) */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      navigateManagerSection(
-                        'performance',
-                        isRtl ? 'التناغم وأداء الفريق' : 'Harmony & Performance'
-                      );
-                    }}
-                    className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
-                  >
-                    <span className="mb-1 max-w-full truncate rounded-md bg-white/10 px-1.5 py-0.5 text-[9px] font-bold text-lime-200 tabular-nums sm:px-2 sm:text-[10px]">
-                      {harmony}% · {winRate}%
-                    </span>
-                    <div className="flex h-11 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#a3e635] to-[#16a34a] shadow-[0_8px_22px_rgba(132,204,22,0.3)] transition group-hover:brightness-110 sm:h-13">
-                      <TrendingUp className="h-5 w-5 text-white sm:h-6 sm:w-6" />
-                    </div>
-                    <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
-                      {isRtl ? 'التناغم والأداء' : 'Harmony'}
-                    </span>
-                    <span className="hidden truncate text-[10px] font-semibold text-slate-300 sm:block">
-                      {isRtl ? `سجل ${career.performanceLog?.length ?? 0}` : 'Stats & Log'}
-                    </span>
-                  </button>
-
-                  {/* 3. Training */}
+                  {/* 2. Personal 1-Hour Training */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1881,11 +1687,17 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
                   >
                     <span className="mb-1 max-w-full truncate rounded-md bg-white/10 px-1.5 py-0.5 text-[9px] font-bold text-amber-200 tabular-nums sm:px-2 sm:text-[10px]">
-                      {career.restDaysRemaining > 0
-                        ? `${career.restDaysRemaining}d`
+                      {activeTrainingCount > 0
+                        ? `${activeTrainingCount}/4 · ${formatTrainingHMS(
+                            Math.min(
+                              ...activeTrainingSlots
+                                .filter((s) => s.slot)
+                                .map((s) => Math.max(0, (s.slot?.endsAt ?? 0) - trainingNowMs))
+                            )
+                          )}`
                         : isRtl
-                        ? 'تقسيمة'
-                        : 'Scrimmage'}
+                        ? '4 مراكز متاحة'
+                        : '4 Slots Ready'}
                     </span>
                     <div className="flex h-11 w-full items-center justify-center rounded-2xl bg-gradient-to-br from-[#fbbf24] to-[#d97706] shadow-[0_8px_22px_rgba(245,158,11,0.32)] transition group-hover:brightness-110 sm:h-13">
                       <Dumbbell className="h-5 w-5 text-white sm:h-6 sm:w-6" />
@@ -1894,11 +1706,11 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                       {isRtl ? 'التدريب' : 'Training'}
                     </span>
                     <span className="hidden truncate text-[10px] font-semibold text-amber-200/80 sm:block">
-                      {isRtl ? 'ملعب التدريب' : 'Drills'}
+                      {isRtl ? 'تطوير اللاعبين' : 'Player Growth'}
                     </span>
                   </button>
 
-                  {/* 4. Tactics (Separated on its own!) */}
+                  {/* 3. Tactics + Camps */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1921,11 +1733,11 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                       {isRtl ? 'التكتيكات' : 'Tactics'}
                     </span>
                     <span className="hidden truncate text-[10px] font-semibold text-sky-200/80 sm:block">
-                      {isRtl ? 'خطة وأوامر' : 'Instructions'}
+                      {isRtl ? 'خطة ومعسكرات' : 'Tactics & Camp'}
                     </span>
                   </button>
 
-                  {/* 5. Lineup (Opens Landscape PES Squad Screen) */}
+                  {/* 4. Lineup (Standalone Ref Image 2 Screen) */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1948,58 +1760,48 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     </span>
                   </button>
 
-                  {/* 6. Physical Bottom-Right: Fixture Card + Skip + Start Match */}
-                  <div className="relative flex flex-col items-stretch">
+                  {/* 5. Fixture Card + Start Match Choice Modal Trigger */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setMatchChoiceOpen(true);
+                    }}
+                    className="group relative flex flex-col items-stretch focus:outline-none active:scale-95 transition"
+                  >
                     <div
                       dir={isRtl ? 'rtl' : 'ltr'}
                       className="mb-1 flex items-center justify-between gap-1 rounded-xl border border-cyan-300/45 bg-[#071538]/95 px-2 py-1 shadow-md"
                     >
-                      <div className="min-w-0">
-                        <div className="truncate text-[8.5px] font-black text-[#facc15]">
-                          {isRtl ? `جولة ${career.matchday}/34` : `MD ${career.matchday}/34`}
-                        </div>
-                        <div className="truncate text-[9.5px] font-black text-white">
-                          {isRtl
-                            ? `${club.shortAr} VS ${opponent.shortAr}`
-                            : `${club.shortEn} VS ${opponent.shortEn}`}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleSkipMatch(activeSequentialComp)}
-                        title={isRtl ? 'تخطي المباراة' : 'Skip Match'}
-                        className="flex shrink-0 items-center gap-0.5 rounded-lg border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-black text-[#facc15] hover:bg-amber-500/35"
-                      >
-                        <FastForward className="h-2.5 w-2.5" />
-                        <span>{isRtl ? 'تخطي' : 'Skip'}</span>
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleStartMatch(activeSequentialComp)}
-                      className="group relative flex flex-col items-center focus:outline-none active:scale-95 transition"
-                    >
-                      <div className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] shadow-[0_8px_22px_rgba(34,211,238,0.38)] transition group-hover:brightness-110 sm:h-13">
-                        <Play className="h-5 w-5 fill-white text-white sm:h-6 sm:w-6" />
-                      </div>
-                      <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
-                        {t.startMatchBtn}
+                      <span className="truncate text-[8.5px] font-black text-[#facc15]">
+                        {isRtl ? `جولة ${career.matchday}/34` : `MD ${career.matchday}/34`}
                       </span>
-                      <span className="hidden truncate text-[10px] font-semibold text-cyan-200/85 sm:block">
+                      <span className="truncate text-[9.5px] font-black text-white">
                         {isRtl
                           ? `${club.shortAr} VS ${opponent.shortAr}`
                           : `${club.shortEn} VS ${opponent.shortEn}`}
                       </span>
-                    </button>
-                  </div>
+                    </div>
+
+                    <div className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] shadow-[0_8px_22px_rgba(34,211,238,0.38)] transition group-hover:brightness-110 sm:h-13">
+                      <Play className="h-5 w-5 fill-white text-white sm:h-6 sm:w-6" />
+                    </div>
+                    <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
+                      {t.startMatchBtn}
+                    </span>
+                    <span className="hidden truncate text-[10px] font-semibold text-cyan-200/85 sm:block">
+                      {isRtl
+                        ? `${club.shortAr} VS ${opponent.shortAr}`
+                        : `${club.shortEn} VS ${opponent.shortEn}`}
+                    </span>
+                  </button>
                 </div>
 
-                {/* Quiet Manager Attribution Line */}
+                {/* Quiet Attribution Line */}
                 <div className="mt-1 flex items-center justify-between text-[10px] font-medium text-slate-400">
                   <span>
-                    <strong className="text-[#f3d26b]">النبراوي · Nabraawy</strong> ·{' '}
-                    {isRtl ? 'المدير الفني' : 'Manager Career'}
+                    <strong className="text-[#f3d26b]">Egyptian League Arena</strong> ·{' '}
+                    {isRtl ? 'النبراوي · المدير الفني' : 'El-Nabraawy · Manager'}
                   </span>
                   <span className="tabular-nums">
                     {isRtl
@@ -2120,10 +1922,10 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
               />
 
               {/* LEFT FLANK: Circular Club Crest, White Shirt Button, Formation Pill + Green Bottom-Left Back Button */}
-              <div className="relative z-30 flex w-[92px] shrink-0 flex-col items-start justify-between py-2 sm:w-[120px]">
-                <div className="flex flex-col items-start gap-2.5">
+              <div className="relative z-30 flex w-[76px] shrink-0 flex-col items-start justify-between py-2 sm:w-[110px]">
+                <div className="flex flex-col items-start gap-2">
                   <span
-                    className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-white/90 shadow-xl"
+                    className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-white/90 shadow-xl sm:h-11 sm:w-11"
                     style={{
                       background: `linear-gradient(135deg, ${club.primary}, ${club.secondary})`,
                     }}
@@ -2138,7 +1940,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                       setBenchDrawerOpen((v) => !v);
                     }}
                     title={isRtl ? 'قائمة البدلاء (5)' : 'Bench Subs (5)'}
-                    className={`relative flex h-11 w-11 items-center justify-center rounded-xl border-2 shadow-xl transition active:scale-95 ${
+                    className={`relative flex h-10 w-10 items-center justify-center rounded-xl border-2 shadow-xl transition active:scale-95 sm:h-11 sm:w-11 ${
                       benchDrawerOpen
                         ? 'border-[#facc15] bg-[#d4af37] text-[#07080b]'
                         : 'border-white/85 bg-white text-[#1d4ed8] hover:border-[#facc15]'
@@ -2149,6 +1951,9 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                       {bench.length}
                     </span>
                   </button>
+                  <span className="text-[9px] font-black text-cyan-200/90">
+                    {isRtl ? 'البدلاء' : 'Subs'}
+                  </span>
 
                   <button
                     type="button"
@@ -2166,15 +1971,15 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     soundEngine.playClick();
                     navigateManagerSection('home', isRtl ? 'المدير الفني' : 'Manager Home');
                   }}
-                  className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/60 bg-gradient-to-r from-emerald-500 to-green-600 px-3.5 py-1.5 text-xs font-black text-white shadow-[0_6px_22px_rgba(16,185,129,0.5)] hover:brightness-110 active:scale-95"
+                  className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/60 bg-gradient-to-r from-emerald-500 to-green-600 px-3 py-1.5 text-xs font-black text-white shadow-[0_6px_22px_rgba(16,185,129,0.5)] hover:brightness-110 active:scale-95"
                 >
                   <ArrowLeft className="h-4 w-4" />
                   <span>{isRtl ? 'العودة' : 'Back'}</span>
                 </button>
               </div>
 
-              {/* CENTER: WIDE LANDSCAPE-FITTED DARK-EMERALD PITCH (ZERO ADS, ZERO CLUTTER) */}
-              <div className="relative z-10 flex h-full flex-1 max-w-[760px] flex-col">
+              {/* CENTER: WIDE LANDSCAPE-FITTED DARK-EMERALD PITCH (ZERO ADS, ZERO OVERLAYS ON PLAYERS) */}
+              <div className="relative z-10 flex h-full min-w-0 flex-1 max-w-[740px] flex-col">
                 <div
                   ref={pitchBoardRef}
                   onClick={handlePitchTapMove}
@@ -2242,81 +2047,6 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     )}
                   </button>
 
-                  {/* Slide-in 5-Player Bench Drawer */}
-                  {benchDrawerOpen && (
-                    <div
-                      dir={isRtl ? 'rtl' : 'ltr'}
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute inset-y-4 left-3 z-40 flex w-[235px] flex-col gap-1.5 overflow-y-auto rounded-2xl border border-[#d4af37]/60 bg-[#081022]/96 p-2.5 shadow-2xl backdrop-blur-md sm:w-[255px]"
-                    >
-                      <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
-                        <span className="flex items-center gap-1.5 text-[11px] font-black text-[#f3d26b]">
-                          <Users className="h-3.5 w-3.5 text-cyan-300" />
-                          {isRtl ? `دكة البدلاء (${bench.length})` : `Substitutes (${bench.length})`}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setBenchDrawerOpen(false)}
-                          className="rounded p-0.5 text-slate-300 hover:bg-white/10"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-1 flex-col gap-1.5">
-                        {bench.map((p) => (
-                          <div
-                            key={p.id}
-                            ref={(el) => {
-                              benchRefs.current[p.id] = el;
-                            }}
-                            onPointerDown={(e) => startDragPlayer(e, p)}
-                            className="cursor-grab select-none rounded-xl border border-white/15 bg-[#101c38] p-2 touch-none hover:border-[#facc15] active:cursor-grabbing"
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span
-                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-black ${getPosBadgeClass(
-                                    p.position
-                                  )}`}
-                                >
-                                  {p.position}
-                                </span>
-                                <span className="truncate text-[11px] font-black text-white">
-                                  {isRtl ? p.nameAr : p.nameEn}
-                                </span>
-                              </div>
-                              <span className="text-[10px] font-black text-[#facc15] tabular-nums">
-                                {p.rating}
-                              </span>
-                            </div>
-                            <div className="mt-1.5 flex items-center justify-between gap-2">
-                              <div className="flex flex-1 items-center gap-1.5">
-                                <span className="text-[9px] font-black text-emerald-300 tabular-nums">
-                                  {p.stamina}%
-                                </span>
-                                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/55">
-                                  <div
-                                    className="h-full rounded-full bg-emerald-400"
-                                    style={{ width: `${p.stamina}%` }}
-                                  />
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onPointerDown={(e) => e.stopPropagation()}
-                                onClick={() => handleSwapBenchWithSelected(p)}
-                                className="rounded-lg bg-emerald-500/25 px-2 py-0.5 text-[9px] font-black text-emerald-200 hover:bg-emerald-500/40"
-                              >
-                                {isRtl ? 'إشراك' : 'Sub In'}
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   {/* 11 Club Starter Cards on the Pitch (Zero-Lag GPU translate3d Drag + Tap-to-Move) */}
                   {starters.map((player) => {
                     const isSelected = moveSelectId === player.id;
@@ -2339,7 +2069,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                         } ${isSelected ? 'z-30 scale-110' : 'z-10'}`}
                       >
                         <div
-                          className={`relative flex w-[52px] flex-col overflow-hidden rounded-lg border-2 shadow-[0_6px_14px_rgba(0,0,0,0.72)] sm:w-[62px] ${
+                          className={`relative flex w-[48px] flex-col overflow-hidden rounded-lg border-2 shadow-[0_6px_14px_rgba(0,0,0,0.72)] sm:w-[60px] ${
                             isSelected
                               ? 'border-[#facc15] bg-gradient-to-b from-[#1d2e56] to-[#0a1326] ring-2 ring-[#facc15]/60'
                               : 'border-[#d4af37]/75 bg-gradient-to-b from-[#13203d] to-[#091122]'
@@ -2374,273 +2104,387 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                 </div>
               </div>
 
-              {/* RIGHT FLANK: CLEAN BLACK + ROYAL BLUE CHEVRON GRAPHIC ONLY (MATCHING REF IMAGE 2) */}
-              <div className="relative z-10 hidden w-[92px] shrink-0 sm:block sm:w-[120px]" />
+              {/* RIGHT FLANK: DEDICATED SIDE BENCH PANEL (NEVER COVERS THE PITCH!) */}
+              {benchDrawerOpen ? (
+                <aside
+                  dir={isRtl ? 'rtl' : 'ltr'}
+                  className="animate-fade-in relative z-30 ml-2 flex h-full w-[148px] shrink-0 flex-col gap-1.5 overflow-y-auto rounded-xl border border-[#d4af37]/55 bg-[#081022]/96 p-2 shadow-2xl sm:ml-3 sm:w-[205px]"
+                >
+                  <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+                    <span className="flex items-center gap-1 text-[10px] font-black text-[#f3d26b] sm:text-[11px]">
+                      <Users className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                      {isRtl ? `البدلاء (${bench.length})` : `Subs (${bench.length})`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setBenchDrawerOpen(false)}
+                      className="rounded p-0.5 text-slate-300 hover:bg-white/10"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-1 flex-col gap-1.5">
+                    {bench.map((p) => (
+                      <div
+                        key={p.id}
+                        ref={(el) => {
+                          benchRefs.current[p.id] = el;
+                        }}
+                        onPointerDown={(e) => startDragPlayer(e, p)}
+                        className="cursor-grab select-none rounded-xl border border-white/15 bg-[#101c38] p-1.5 touch-none hover:border-[#facc15] active:cursor-grabbing sm:p-2"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span
+                              className={`shrink-0 rounded px-1 py-0.5 text-[8.5px] font-black ${getPosBadgeClass(
+                                p.position
+                              )}`}
+                            >
+                              {p.position}
+                            </span>
+                            <span className="truncate text-[10px] font-black text-white sm:text-[11px]">
+                              {isRtl ? p.nameAr : p.nameEn}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-black text-[#facc15] tabular-nums">
+                            {p.rating}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-1.5">
+                          <div className="flex flex-1 items-center gap-1">
+                            <span className="text-[8.5px] font-black text-emerald-300 tabular-nums">
+                              {p.stamina}%
+                            </span>
+                            <div className="h-1 flex-1 overflow-hidden rounded-full bg-black/55">
+                              <div
+                                className="h-full rounded-full bg-emerald-400"
+                                style={{ width: `${p.stamina}%` }}
+                              />
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={() => handleSwapBenchWithSelected(p)}
+                            className="rounded-md bg-emerald-500/25 px-1.5 py-0.5 text-[8.5px] font-black text-emerald-200 hover:bg-emerald-500/40 sm:px-2 sm:text-[9px]"
+                          >
+                            {isRtl ? 'إشراك' : 'Sub In'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </aside>
+              ) : (
+                <div className="relative z-10 hidden w-[76px] shrink-0 sm:block sm:w-[110px]" />
+              )}
             </div>
           );
         }
 
-        // FULLSCREEN SUB-PAGES (Tactics, Training, Harmony/Performance, Market)
+        // FULLSCREEN SUB-PAGES (Tactics, Personal Training, Market)
+        const trainingFilteredPlayers = career.squad.filter((p) =>
+          trainingPosFilter === 'ALL' ? true : p.position === trainingPosFilter
+        );
+
         return (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#060c1a]">
             <div className="min-h-0 flex-1 overflow-y-auto p-3 pb-16 sm:p-4 sm:pb-16">
-              {/* Compact Fullscreen Section Title Bar (NO WE/Banque Misr Ads) */}
+              {/* Compact Fullscreen Section Title Bar */}
               <div className="mx-auto mb-3 flex max-w-6xl items-center justify-between gap-2 border-b border-white/10 pb-2.5">
                 <h2 className="text-sm font-black text-[#f3d26b] sm:text-base">
                   {section === 'tactics'
                     ? isRtl
-                      ? 'التكتيكات وتعليمات اللاعبين'
-                      : 'Tactics & Player Instructions'
+                      ? 'التكتيكات والمعسكرات'
+                      : 'Tactics & Match Prep'
                     : section === 'training'
                     ? isRtl
-                      ? 'مركز التدريب والاستشفاء'
-                      : 'Training & Recovery'
-                    : section === 'performance'
-                    ? isRtl
-                      ? 'التناغم وأداء الفريق'
-                      : 'Team Harmony & Performance'
+                      ? 'التدريب الشخصي (ساعة لكل لاعب)'
+                      : 'Personal Player Training (1 Hour)'
                     : isRtl
                     ? 'سوق الانتقالات (الميركاتو)'
                     : 'Transfer Market'}
                 </h2>
                 <div className="flex items-center gap-2 text-[11px] font-black text-slate-300">
                   <span className="rounded-lg bg-black/45 px-2.5 py-1 text-[#f3d26b] tabular-nums">
-                    💰 {career.budget}
+                    💰 {career.budget.toLocaleString()}
                   </span>
                 </div>
               </div>
 
-          {/* SECTION 2: TEAM TACTICS, INDIVIDUAL INSTRUCTIONS & PLAYER DIALOGUE */}
+          {/* SECTION 2: TEAM TACTICS (HORIZONTAL STRIPS + INTEGRATED CAMPS) & PLAYER DIALOGUE */}
           {section === 'tactics' && (
             <div className="mx-auto grid max-w-6xl grid-cols-1 gap-3 lg:grid-cols-12">
-              <div className="space-y-3 rounded-2xl border border-white/15 bg-[#0c1428] p-3.5 lg:col-span-5">
-                {/* Dedicated Manager Role Card */}
-                <div className="rounded-xl border border-[#d4af37]/45 bg-[#101c38] p-2.5 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 text-xs font-black text-[#f3d26b]">
-                      <ShieldCheck className="h-4 w-4" />
-                      {isRtl
-                        ? `دورك كمدير فني: ${career.managerName || 'المدير الفني'}`
-                        : `Manager Role: ${career.managerName || 'Head Coach'}`}
-                    </span>
-                    <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-black text-emerald-300">
-                      {isRtl ? club.shortAr : club.shortEn}
-                    </span>
+              <div className="space-y-2.5 rounded-2xl border border-white/15 bg-[#0c1428] p-3.5 lg:col-span-7">
+                {/* Integrated Match Prep Camps (Secret Tactics / Secret Training / Opponent Analysis) */}
+                <div className="space-y-1">
+                  <div className="text-xs font-black text-[#f3d26b]">
+                    {isRtl ? 'التجهيز والمعسكرات السرية' : 'Match Prep & Secret Camps'}
                   </div>
-                  <p className="text-[10px] font-bold text-slate-300">
-                    {isRtl
-                      ? 'قيادة التكتيك، تحديد أسلوب التمرير، وتوجيه كل لاعب بمهمة فردية تنفذ في الماتش والتدريب.'
-                      : 'Direct team shape, passing tempo, and assign individual player roles executed in matches & training.'}
-                  </p>
-                </div>
-
-                <div className="text-xs font-black text-[#f3d26b]">
-                  {isRtl ? 'التعليمات التكتيكية للفريق' : 'Team Tactical Setup'}
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(
-                    [
-                      ['balanced', isRtl ? 'توازن ذكي' : 'Balanced'],
-                      ['pressing', isRtl ? 'ضغط عالي' : 'High Press'],
-                      ['counter', isRtl ? 'مرتدات سريعة' : 'Counter Attack'],
-                      ['defensive', isRtl ? 'دفاع متماسك' : 'Compact Defense'],
-                    ] as [ManagerPlayStyle, string][]
-                  ).map(([st, lbl]) => (
+                  <div className="flex gap-2 overflow-x-auto pb-1.5">
                     <button
-                      key={st}
+                      type="button"
+                      disabled={career.secretTacticsCampActive}
+                      onClick={() => handleBudgetService('secret_tactics')}
+                      className={`flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs font-black transition ${
+                        career.secretTacticsCampActive
+                          ? 'border-emerald-400 bg-emerald-950/55 text-emerald-200'
+                          : 'border-cyan-400/40 bg-cyan-950/35 text-cyan-200 hover:border-cyan-300'
+                      }`}
+                    >
+                      <Cpu className="h-4 w-4" />
+                      <span>{isRtl ? 'التكتيك السري' : 'Secret Tactics'}</span>
+                      <span className="rounded bg-black/50 px-1.5 py-0.5 text-[10px] text-[#f3d26b] tabular-nums">
+                        {career.secretTacticsCampActive
+                          ? isRtl
+                            ? 'مفعّل ✓'
+                            : 'Active ✓'
+                          : (150_000).toLocaleString()}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={career.secretTrainingCampActive}
+                      onClick={() => handleBudgetService('secret_training')}
+                      className={`flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs font-black transition ${
+                        career.secretTrainingCampActive
+                          ? 'border-emerald-400 bg-emerald-950/55 text-emerald-200'
+                          : 'border-emerald-400/35 bg-emerald-950/35 text-emerald-200 hover:border-emerald-300'
+                      }`}
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>{isRtl ? 'المعسكر' : 'Training Camp'}</span>
+                      <span className="rounded bg-black/50 px-1.5 py-0.5 text-[10px] text-[#f3d26b] tabular-nums">
+                        {career.secretTrainingCampActive
+                          ? isRtl
+                            ? 'مفعّل ✓'
+                            : 'Active ✓'
+                          : (120_000).toLocaleString()}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={career.opponentAnalysisActive}
+                      onClick={() => handleBudgetService('analysis')}
+                      className={`flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs font-black transition ${
+                        career.opponentAnalysisActive
+                          ? 'border-emerald-400 bg-emerald-950/55 text-emerald-200'
+                          : 'border-purple-400/40 bg-purple-950/35 text-purple-200 hover:border-purple-300'
+                      }`}
+                    >
+                      <Eye className="h-4 w-4" />
+                      <span>{isRtl ? 'تحليل الخصم' : 'Opponent Analysis'}</span>
+                      <span className="rounded bg-black/50 px-1.5 py-0.5 text-[10px] text-[#f3d26b] tabular-nums">
+                        {career.opponentAnalysisActive
+                          ? isRtl
+                            ? 'مفعّل ✓'
+                            : 'Active ✓'
+                          : (100_000).toLocaleString()}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Play Style Horizontal Strip */}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-black text-slate-300">
+                    {isRtl ? 'أسلوب اللعب:' : 'Play Style:'}
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-1.5">
+                    {(
+                      [
+                        ['balanced', isRtl ? 'توازن ذكي' : 'Balanced'],
+                        ['pressing', isRtl ? 'ضغط عالي' : 'High Press'],
+                        ['counter', isRtl ? 'مرتدات سريعة' : 'Counter Attack'],
+                        ['defensive', isRtl ? 'دفاع متماسك' : 'Compact Defense'],
+                      ] as [ManagerPlayStyle, string][]
+                    ).map(([st, lbl]) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playClick();
+                          onUpdateCareer({ ...career, playStyle: st });
+                        }}
+                        className={`min-h-[36px] shrink-0 rounded-xl border px-3.5 text-xs font-black transition ${
+                          career.playStyle === st
+                            ? 'border-[#d4af37] bg-[#d4af37] text-[#07080b]'
+                            : 'border-white/15 bg-black/35 text-slate-200'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Width, Passing, Tempo Horizontal Strips */}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-black text-slate-300">
+                    {isRtl ? 'الانتشار والتمرير والريتم:' : 'Width, Passing & Tempo:'}
+                  </div>
+                  <div className="flex gap-1.5 overflow-x-auto pb-1.5 text-[11px] font-black">
+                    {(
+                      [
+                        ['narrow', isRtl ? 'انتشار ضيق' : 'Narrow'],
+                        ['balanced', isRtl ? 'انتشار متوازن' : 'Balanced Width'],
+                        ['wider', isRtl ? 'فتح الملعب' : 'Much Wider'],
+                      ] as const
+                    ).map(([wk, wl]) => (
+                      <button
+                        key={wk}
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playClick();
+                          onUpdateCareer({ ...career, pitchWidth: wk });
+                        }}
+                        className={`shrink-0 rounded-lg border px-3 py-1.5 ${
+                          (career.pitchWidth || 'balanced') === wk
+                            ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                            : 'border-white/10 bg-black/35 text-slate-300'
+                        }`}
+                      >
+                        {wl}
+                      </button>
+                    ))}
+                    <button
                       type="button"
                       onClick={() => {
                         soundEngine.playClick();
-                        onUpdateCareer({ ...career, playStyle: st });
+                        onUpdateCareer({ ...career, passingStyle: 'mixed' });
                       }}
-                      className={`min-h-[36px] rounded-xl border px-2 text-xs font-black transition ${
-                        career.playStyle === st
-                          ? 'border-[#d4af37] bg-[#d4af37] text-[#07080b]'
-                          : 'border-white/15 bg-black/35 text-slate-200'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Attacking Width & Tempo Controls (Moved from Lineup into Tactics Tab) */}
-                <div className="grid grid-cols-3 gap-1.5 text-[10px] font-black">
-                  {(
-                    [
-                      ['narrow', isRtl ? 'انتشار ضيق' : 'Narrow'],
-                      ['balanced', isRtl ? 'انتشار متوازن' : 'Balanced Width'],
-                      ['wider', isRtl ? 'فتح الملعب' : 'Much Wider'],
-                    ] as const
-                  ).map(([wk, wl]) => (
-                    <button
-                      key={wk}
-                      type="button"
-                      onClick={() => {
-                        soundEngine.playClick();
-                        onUpdateCareer({ ...career, pitchWidth: wk });
-                      }}
-                      className={`rounded-lg border py-1.5 ${
-                        (career.pitchWidth || 'balanced') === wk
-                          ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
-                          : 'border-white/10 bg-black/35 text-slate-300'
-                      }`}
-                    >
-                      {wl}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Passing Style & Tempo Control */}
-                <div className="grid grid-cols-2 gap-1.5 text-[11px] font-black">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      onUpdateCareer({ ...career, passingStyle: 'mixed' });
-                    }}
-                    className={`rounded-lg border py-1.5 ${
-                      (career.passingStyle || 'mixed') === 'mixed'
-                        ? 'border-sky-400 bg-sky-950/70 text-sky-200'
-                        : 'border-white/10 bg-black/30 text-slate-400'
-                    }`}
-                  >
-                    {isRtl ? 'تمرير متنوع' : 'Mixed Passing'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      onUpdateCareer({ ...career, passingStyle: 'one_touch' });
-                    }}
-                    className={`rounded-lg border py-1.5 ${
-                      career.passingStyle === 'one_touch'
-                        ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
-                        : 'border-white/10 bg-black/30 text-slate-400'
-                    }`}
-                  >
-                    {isRtl ? 'لمسة واحدة في منطقتهم' : '1-Touch Zone Pass'}
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5 text-[10px] font-black">
-                  {(
-                    [
-                      ['calm', isRtl ? 'ريتم هادئ' : 'Calm Tempo'],
-                      ['balanced', isRtl ? 'ريتم متزن' : 'Normal Tempo'],
-                      ['fast', isRtl ? 'ريتم سريع' : 'Fast Tempo'],
-                    ] as const
-                  ).map(([tKey, tLabel]) => (
-                    <button
-                      key={tKey}
-                      type="button"
-                      onClick={() => {
-                        soundEngine.playClick();
-                        onUpdateCareer({ ...career, tempo: tKey });
-                      }}
-                      className={`rounded-lg border py-1 ${
-                        (career.tempo || 'calm') === tKey
-                          ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                          : 'border-white/10 bg-black/30 text-slate-400'
-                      }`}
-                    >
-                      {tLabel}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5 text-[11px] font-black">
-                  {(
-                    [
-                      ['cautious', isRtl ? 'حذر' : 'Cautious'],
-                      ['balanced', isRtl ? 'متزن' : 'Balanced'],
-                      ['attacking', isRtl ? 'هجومي' : 'Attacking'],
-                    ] as [ManagerCareerState['teamMentality'], string][]
-                  ).map(([m, lbl]) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => onUpdateCareer({ ...career, teamMentality: m })}
-                      className={`rounded-lg border py-1.5 ${
-                        career.teamMentality === m
+                      className={`shrink-0 rounded-lg border px-3 py-1.5 ${
+                        (career.passingStyle || 'mixed') === 'mixed'
                           ? 'border-sky-400 bg-sky-950/70 text-sky-200'
                           : 'border-white/10 bg-black/30 text-slate-400'
                       }`}
                     >
-                      {lbl}
+                      {isRtl ? 'تمرير متنوع' : 'Mixed Passing'}
                     </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-[10px] font-black">
-                  <div className="space-y-1">
-                    <div className="text-slate-300">
-                      {isRtl ? 'خط الدفاع:' : 'Defensive Line:'}
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {(
-                        [
-                          ['deep', isRtl ? 'متراجع' : 'Deep'],
-                          ['normal', isRtl ? 'متوازن' : 'Normal'],
-                          ['high', isRtl ? 'متقدم' : 'High'],
-                        ] as [ManagerCareerState['defensiveLine'], string][]
-                      ).map(([dl, lbl]) => (
-                        <button
-                          key={dl}
-                          type="button"
-                          onClick={() => onUpdateCareer({ ...career, defensiveLine: dl })}
-                          className={`rounded-lg border py-1 ${
-                            career.defensiveLine === dl
-                              ? 'border-amber-400 bg-amber-950/60 text-amber-200'
-                              : 'border-white/10 bg-black/30 text-slate-400'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-slate-300">
-                      {isRtl ? 'كثافة الضغط:' : 'Pressing:'}
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {(
-                        [
-                          ['low', isRtl ? 'منخفض' : 'Low'],
-                          ['medium', isRtl ? 'متوسط' : 'Mid'],
-                          ['gegenpress', isRtl ? 'شامل' : 'High'],
-                        ] as [ManagerCareerState['pressingIntensity'], string][]
-                      ).map(([pr, lbl]) => (
-                        <button
-                          key={pr}
-                          type="button"
-                          onClick={() => onUpdateCareer({ ...career, pressingIntensity: pr })}
-                          className={`rounded-lg border py-1 ${
-                            career.pressingIntensity === pr
-                              ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
-                              : 'border-white/10 bg-black/30 text-slate-400'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playClick();
+                        onUpdateCareer({ ...career, passingStyle: 'one_touch' });
+                      }}
+                      className={`shrink-0 rounded-lg border px-3 py-1.5 ${
+                        career.passingStyle === 'one_touch'
+                          ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200'
+                          : 'border-white/10 bg-black/30 text-slate-400'
+                      }`}
+                    >
+                      {isRtl ? 'لمسة واحدة' : '1-Touch'}
+                    </button>
+                    {(
+                      [
+                        ['calm', isRtl ? 'ريتم هادئ' : 'Calm Tempo'],
+                        ['balanced', isRtl ? 'ريتم متزن' : 'Normal Tempo'],
+                        ['fast', isRtl ? 'ريتم سريع' : 'Fast Tempo'],
+                      ] as const
+                    ).map(([tKey, tLabel]) => (
+                      <button
+                        key={tKey}
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playClick();
+                          onUpdateCareer({ ...career, tempo: tKey });
+                        }}
+                        className={`shrink-0 rounded-lg border px-3 py-1.5 ${
+                          (career.tempo || 'calm') === tKey
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : 'border-white/10 bg-black/30 text-slate-400'
+                        }`}
+                      >
+                        {tLabel}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                <div className="border-t border-white/10 pt-2.5">
+                {/* Mentality, Defensive Line & Pressing Horizontal Strip */}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-black text-slate-300">
+                    {isRtl ? 'العقلية وخط الدفاع والضغط:' : 'Mentality, Line & Pressing:'}
+                  </div>
+                  <div className="flex gap-1.5 overflow-x-auto pb-1.5 text-[11px] font-black">
+                    {(
+                      [
+                        ['cautious', isRtl ? 'حذر' : 'Cautious'],
+                        ['balanced', isRtl ? 'متزن' : 'Balanced'],
+                        ['attacking', isRtl ? 'هجومي' : 'Attacking'],
+                      ] as [ManagerCareerState['teamMentality'], string][]
+                    ).map(([m, lbl]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => onUpdateCareer({ ...career, teamMentality: m })}
+                        className={`shrink-0 rounded-lg border px-3 py-1.5 ${
+                          career.teamMentality === m
+                            ? 'border-sky-400 bg-sky-950/70 text-sky-200'
+                            : 'border-white/10 bg-black/30 text-slate-400'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                    {(
+                      [
+                        ['deep', isRtl ? 'دفاع متراجع' : 'Deep Line'],
+                        ['normal', isRtl ? 'دفاع متوازن' : 'Normal Line'],
+                        ['high', isRtl ? 'دفاع متقدم' : 'High Line'],
+                      ] as [ManagerCareerState['defensiveLine'], string][]
+                    ).map(([dl, lbl]) => (
+                      <button
+                        key={dl}
+                        type="button"
+                        onClick={() => onUpdateCareer({ ...career, defensiveLine: dl })}
+                        className={`shrink-0 rounded-lg border px-3 py-1.5 ${
+                          career.defensiveLine === dl
+                            ? 'border-amber-400 bg-amber-950/60 text-amber-200'
+                            : 'border-white/10 bg-black/30 text-slate-400'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                    {(
+                      [
+                        ['low', isRtl ? 'ضغط منخفض' : 'Low Press'],
+                        ['medium', isRtl ? 'ضغط متوسط' : 'Mid Press'],
+                        ['gegenpress', isRtl ? 'ضغط شامل' : 'Gegenpress'],
+                      ] as [ManagerCareerState['pressingIntensity'], string][]
+                    ).map(([pr, lbl]) => (
+                      <button
+                        key={pr}
+                        type="button"
+                        onClick={() => onUpdateCareer({ ...career, pressingIntensity: pr })}
+                        className={`shrink-0 rounded-lg border px-3 py-1.5 ${
+                          career.pressingIntensity === pr
+                            ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
+                            : 'border-white/10 bg-black/30 text-slate-400'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Horizontal Player Selection Strip */}
+                <div className="border-t border-white/10 pt-2">
                   <div className="mb-1.5 text-xs font-black text-cyan-300">
                     {isRtl ? 'اختر لاعباً لتوجيهه ومحادثته:' : 'Select Player:'}
                   </div>
-                  <div className="flex flex-wrap gap-1.5 max-h-[115px] overflow-y-auto">
+                  <div className="flex gap-1.5 overflow-x-auto pb-1.5">
                     {career.squad.map((p) => (
                       <button
                         key={p.id}
                         type="button"
                         onClick={() => setSelectedPlayerId(p.id)}
-                        className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold ${
+                        className={`flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${
                           selectedPlayer?.id === p.id
                             ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d26b]'
                             : 'border-white/10 bg-black/35 text-slate-200'
@@ -2655,8 +2499,9 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                   </div>
                 </div>
 
+                {/* Horizontal Player Instructions Strip */}
                 {selectedPlayer && (
-                  <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-3">
+                  <div className="flex gap-1.5 overflow-x-auto pb-1">
                     {(
                       [
                         ['join_attack', isRtl ? 'تقدم للهجوم' : 'Join Attack'],
@@ -2680,7 +2525,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                             ),
                           });
                         }}
-                        className={`rounded-lg border px-2 py-1.5 text-[10px] font-black ${
+                        className={`shrink-0 rounded-lg border px-3 py-1.5 text-[10px] font-black ${
                           selectedPlayer.instruction === ins
                             ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
                             : 'border-white/10 bg-black/30 text-slate-300'
@@ -2693,7 +2538,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                 )}
               </div>
 
-              <div className="flex flex-col gap-2.5 rounded-2xl border border-white/15 bg-[#0c1428] p-3.5 lg:col-span-7">
+              <div className="flex flex-col gap-2.5 rounded-2xl border border-white/15 bg-[#0c1428] p-3.5 lg:col-span-5">
                 {selectedPlayer && (
                   <div className="space-y-1.5 border-b border-white/10 pb-2">
                     <div className="flex items-center justify-between">
@@ -2703,11 +2548,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                           {selectedPlayer.number})
                         </div>
                         <div className="text-[11px] font-bold text-slate-300">
-                          {selectedPlayer.position} ·{' '}
-                          {isRtl
-                            ? `الروح: ${selectedPlayer.morale}%`
-                            : `Morale: ${selectedPlayer.morale}%`}{' '}
-                          ·{' '}
+                          {selectedPlayer.position} · OVR {selectedPlayer.rating} ·{' '}
                           {isRtl
                             ? `الجاهزية: ${selectedPlayer.sharpness}%`
                             : `Sharpness: ${selectedPlayer.sharpness}%`}
@@ -2751,7 +2592,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                         ? selectedPlayer.pendingQuestion.promptAr
                         : selectedPlayer.pendingQuestion.promptEn}
                     </div>
-                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    <div className="flex gap-1.5 overflow-x-auto pb-1">
                       {selectedPlayer.pendingQuestion.options.map((opt) => (
                         <button
                           key={opt.id}
@@ -2759,7 +2600,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                           onClick={() =>
                             handleAnswerQuickQuestion(selectedPlayer, opt)
                           }
-                          className="rounded-xl border border-white/15 bg-black/50 px-3 py-2 text-start text-[11px] font-bold text-white hover:border-[#d4af37]"
+                          className="shrink-0 rounded-xl border border-white/15 bg-black/50 px-3 py-2 text-start text-[11px] font-bold text-white hover:border-[#d4af37]"
                         >
                           {isRtl ? opt.labelAr : opt.labelEn}
                         </button>
@@ -2814,403 +2655,226 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
             </div>
           )}
 
-          {/* SECTION 3: TRAINING, REST DAYS & 2-TEAM SCRIMMAGE */}
+          {/* SECTION 3: PERSONAL 1-HOUR PER-POSITION TRAINING (STRICTLY 1 PLAYER PER POSITION) */}
           {section === 'training' && (
-            <div className="mx-auto grid max-w-5xl grid-cols-1 gap-3 md:grid-cols-2">
-              <div className="space-y-3 rounded-2xl border border-amber-400/45 bg-[#0c1428] p-4">
-                <div className="flex items-center gap-2 text-sm font-black text-[#f3d26b]">
-                  <Dumbbell className="h-5 w-5" />
-                  <span>
+            <div className="mx-auto max-w-6xl space-y-3">
+              {/* 4-Position Training Slots Board (FWD, MID, DEF, GK) */}
+              <div className="rounded-2xl border border-amber-400/45 bg-[#0c1428] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-black text-[#f3d26b]">
+                    <Clock className="h-5 w-5 text-amber-300" />
+                    <span>
+                      {isRtl
+                        ? 'التدريب حسب المركز (لاعب واحد فقط في كل مركز)'
+                        : 'Per-Position Training (1 Player Per Position)'}
+                    </span>
+                  </div>
+                  <span className="rounded-lg border border-cyan-400/35 bg-cyan-950/55 px-2.5 py-1 text-[11px] font-bold text-cyan-200 tabular-nums">
                     {isRtl
-                      ? 'تدريب النهاردة عن إيه يا كابتن؟'
-                      : 'What is today’s training focus, Coach?'}
+                      ? `النشط حالياً: ${activeTrainingCount} / 4 مراكز`
+                      : `Active: ${activeTrainingCount} / 4 Positions`}
                   </span>
                 </div>
 
-                <p className="text-xs font-semibold text-slate-300">
-                  {isRtl
-                    ? 'اكتب هدف الحصة التدريبية (تسديد، ضغط عالي، دفاع، تمرير، لياقة) وسينفذ اللاعبون تقسيمة حقيقية فريق ضد فريق 2.5D.'
-                    : 'Type today’s drill focus to launch a live 2-team 2.5D scrimmage.'}
-                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {activeTrainingSlots.map(({ pos, slot, player }) => {
+                    const remainingMs = slot ? Math.max(0, slot.endsAt - trainingNowMs) : 0;
+                    const progressPct = slot
+                      ? Math.min(
+                          100,
+                          Math.max(
+                            0,
+                            ((TRAINING_DURATION_MS - remainingMs) / TRAINING_DURATION_MS) * 100
+                          )
+                        )
+                      : 0;
+                    const posLabel =
+                      pos === 'FWD'
+                        ? isRtl
+                          ? 'مهاجم واحد'
+                          : '1 Forward'
+                        : pos === 'MID'
+                        ? isRtl
+                          ? 'لاعب وسط واحد'
+                          : '1 Midfielder'
+                        : pos === 'DEF'
+                        ? isRtl
+                          ? 'مدافع واحد'
+                          : '1 Defender'
+                        : isRtl
+                        ? 'حارس واحد'
+                        : '1 Goalkeeper';
 
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={trainingPrompt}
-                    onChange={(e) => setTrainingPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleStartTrainingSession();
-                    }}
-                    placeholder={
-                      isRtl
-                        ? 'مثال: تسديد على المرمى وضغط عالي...'
-                        : 'e.g. Finishing & high pressing...'
-                    }
-                    className="h-10 flex-1 rounded-xl border border-white/15 bg-black/50 px-3 text-xs font-bold text-white outline-none focus:border-[#d4af37]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleStartTrainingSession()}
-                    className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#d4af37] px-4 text-xs font-black text-[#07080b] hover:bg-[#f0cd5e]"
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                    <span>{isRtl ? 'بدء التقسيمة' : 'Launch'}</span>
-                  </button>
-                </div>
+                    return (
+                      <div
+                        key={pos}
+                        className={`flex flex-col justify-between gap-2 rounded-xl border p-2.5 ${
+                          slot
+                            ? 'border-emerald-400/45 bg-emerald-950/30'
+                            : 'border-white/10 bg-black/35'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-black ${getPosBadgeClass(
+                              pos
+                            )}`}
+                          >
+                            {pos}
+                          </span>
+                          <span className="text-[11px] font-extrabold text-slate-200">
+                            {posLabel}
+                          </span>
+                        </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    isRtl ? 'التمرير من لمسة واحدة في منطقتهم' : 'One-Touch Zone Passing',
-                    isRtl ? 'تسديد وهجوم' : 'Shooting & Attack',
-                    isRtl ? 'ضغط عالي واستحواذ' : 'High Press',
-                    isRtl ? 'تنظيم دفاعي' : 'Defensive Shape',
-                    isRtl ? 'لياقة وسرعات' : 'Fitness & Sprints',
-                  ].map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => handleStartTrainingSession(chip)}
-                      className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:border-[#d4af37]"
-                    >
-                      {chip}
-                    </button>
-                  ))}
+                        {slot && player ? (
+                          <>
+                            <div className="flex items-center justify-between gap-1 text-xs font-black text-white">
+                              <span className="truncate">
+                                {isRtl ? player.nameAr : player.nameEn}
+                              </span>
+                              <span className="shrink-0 text-[#facc15] tabular-nums">
+                                {player.rating}
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/60">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-500"
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="rounded-lg border border-white/15 bg-black/60 px-2 py-1 font-mono text-xs font-black text-[#facc15] tabular-nums">
+                                {formatTrainingHMS(remainingMs)}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={remainingMs > 0}
+                                onClick={() => handleClaimPlayerTraining(pos)}
+                                className="flex min-h-[30px] flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-400 px-2 text-[11px] font-black text-[#042412] hover:bg-emerald-300 disabled:opacity-40"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>{isRtl ? 'استلام' : 'Claim'}</span>
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="rounded-lg border border-dashed border-white/15 bg-black/25 px-2 py-2.5 text-center text-[11px] font-bold text-slate-400">
+                            {isRtl ? 'متاح لاختيار لاعب' : 'Slot Open'}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="space-y-3 rounded-2xl border border-emerald-400/40 bg-[#0c1428] p-4">
-                <div className="flex items-center justify-between text-sm font-black text-emerald-300">
-                  <span className="flex items-center gap-2">
-                    <CalendarClock className="h-5 w-5" />
-                    {t.managerRestDaysTitle}
-                  </span>
-                  <span className="rounded bg-black/50 px-2 py-0.5 text-xs text-white tabular-nums">
-                    {career.restDaysRemaining} {isRtl ? 'أيام' : 'days'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  {([2, 3, 4] as const).map((days) => (
-                    <button
-                      key={days}
-                      type="button"
-                      onClick={() => handleSimulateRestDays(days)}
-                      className="min-h-[42px] rounded-xl border border-emerald-400/40 bg-emerald-950/40 text-xs font-black text-emerald-200 hover:bg-emerald-900/60"
-                    >
-                      {days} {isRtl ? 'أيام راحة' : 'Rest Days'}
-                    </button>
-                  ))}
-                </div>
-
-                {career.restDaysRemaining > 0 && (
+              {/* Horizontal Position Filter Tabs */}
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {(
+                  [
+                    ['ALL', isRtl ? 'الكل' : 'All'],
+                    ['FWD', isRtl ? 'هجوم' : 'FWD'],
+                    ['MID', isRtl ? 'وسط' : 'MID'],
+                    ['DEF', isRtl ? 'دفاع' : 'DEF'],
+                    ['GK', isRtl ? 'حراس' : 'GK'],
+                  ] as const
+                ).map(([posKey, posLbl]) => (
                   <button
+                    key={posKey}
                     type="button"
-                    onClick={() => handleStartTrainingSession()}
-                    className="min-h-[40px] w-full rounded-xl bg-emerald-400 text-xs font-black text-[#042412] hover:bg-emerald-300"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setTrainingPosFilter(posKey);
+                    }}
+                    className={`shrink-0 rounded-xl border px-4 py-2 text-xs font-black transition ${
+                      trainingPosFilter === posKey
+                        ? 'border-[#d4af37] bg-[#d4af37] text-[#07080b]'
+                        : 'border-white/15 bg-[#0c1428] text-slate-200 hover:border-white/35'
+                    }`}
                   >
-                    {t.managerTrainTodayBtn}
+                    {posLbl}
                   </button>
-                )}
+                ))}
+              </div>
 
-                <div className="rounded-xl border border-white/10 bg-black/40 p-2.5 text-[11px] font-bold text-slate-300">
-                  {isRtl ? 'آخر خطة تدريبية:' : 'Current Drill:'}{' '}
-                  <span className="text-[#f3d26b]">
-                    {isRtl ? career.trainingNoteAr : career.trainingNoteEn}
-                  </span>
-                </div>
+              {/* Horizontal Scrollable Player Training Strip */}
+              <div className="flex gap-3 overflow-x-auto pb-2">
+                {trainingFilteredPlayers.map((p) => {
+                  const slotForPos = activeTrainingsMap[p.position];
+                  const isTrainingThis = slotForPos?.playerId === p.id;
+                  const isPosBusy = Boolean(slotForPos) && !isTrainingThis;
+                  const aptitudePct = Math.round((p.aptitude ?? 0.72) * 100);
+                  return (
+                    <div
+                      key={p.id}
+                      className={`flex w-[220px] shrink-0 flex-col justify-between gap-2.5 rounded-2xl border p-3.5 ${
+                        isTrainingThis
+                          ? 'border-amber-400 bg-amber-950/35'
+                          : isPosBusy
+                          ? 'border-white/10 bg-[#090f1f] opacity-80'
+                          : 'border-white/15 bg-[#0c1428]'
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[10px] font-black ${getPosBadgeClass(
+                              p.position
+                            )}`}
+                          >
+                            {p.position}
+                          </span>
+                          <span className="font-display text-sm font-black text-[#facc15] tabular-nums">
+                            OVR {p.rating}
+                          </span>
+                        </div>
+                        <div className="truncate text-sm font-black text-white">
+                          {isRtl ? p.nameAr : p.nameEn}
+                        </div>
+                        <div className="flex items-center justify-between rounded-lg bg-black/45 px-2.5 py-1.5 text-[11px] font-bold">
+                          <span className="text-slate-300">
+                            {isRtl ? 'استجابة للتدريب:' : 'Aptitude:'}
+                          </span>
+                          <span className="text-emerald-300 tabular-nums">
+                            {aptitudePct}%
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(slotForPos) || p.rating >= 99}
+                        onClick={() => handleStartPlayerTraining(p.id)}
+                        className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#d4af37] text-xs font-black text-[#07080b] hover:bg-[#f0cd5e] disabled:opacity-45"
+                      >
+                        <Dumbbell className="h-3.5 w-3.5" />
+                        <span>
+                          {isTrainingThis
+                            ? isRtl
+                              ? 'قيد التدريب...'
+                              : 'Training...'
+                            : isPosBusy
+                            ? isRtl
+                              ? 'المركز مشغول'
+                              : 'Position Busy'
+                            : isRtl
+                            ? 'بدء التدريب (ساعة)'
+                            : 'Train (1 Hour)'}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {/* SECTION 4: TEAM PERFORMANCE & PERFORMANCE LOG */}
-          {section === 'performance' && (() => {
-            const avgOvr = Math.round(
-              career.squad.reduce((acc, p) => acc + p.rating, 0) /
-                Math.max(1, career.squad.length)
-            );
-            const avgStamina = Math.round(
-              career.squad.reduce((acc, p) => acc + p.stamina, 0) /
-                Math.max(1, career.squad.length)
-            );
-            const avgSharpness = Math.round(
-              career.squad.reduce((acc, p) => acc + p.sharpness, 0) /
-                Math.max(1, career.squad.length)
-            );
-            const avgMorale = Math.round(
-              career.squad.reduce((acc, p) => acc + p.morale, 0) /
-                Math.max(1, career.squad.length)
-            );
-            const played = career.competitions.leaguePlayed;
-            const winRate =
-              played > 0
-                ? Math.round((career.competitions.leagueWon / played) * 100)
-                : 0;
-            const topPerformers = [...career.squad]
-              .sort((a, b) => b.formScore * 3 + b.goals * 4 + b.rating - (a.formScore * 3 + a.goals * 4 + a.rating))
-              .slice(0, 5);
-            const logs = career.performanceLog || [];
-
-            return (
-              <div className="mx-auto max-w-6xl space-y-3">
-                {career.pendingClubOffer && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-[#facc15]/70 bg-amber-950/40 p-3">
-                    <div>
-                      <div className="text-xs font-black text-[#facc15]">
-                        {t.managerHarderOfferTitle}
-                      </div>
-                      <div className="text-[11px] font-bold text-white">
-                        {isRtl
-                          ? career.pendingClubOffer.difficultyLabelAr
-                          : career.pendingClubOffer.difficultyLabelEn}{' '}
-                        · +{career.pendingClubOffer.budgetBonus} 💰
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onResetCareer(career.pendingClubOffer!.clubId, career.managerName);
-                        showToast(
-                          isRtl
-                            ? 'تم تولي القيادة الفنية للتحدي الأصعب!'
-                            : 'Signed contract for the harder club challenge!'
-                        );
-                      }}
-                      className="rounded-xl bg-[#d4af37] px-3.5 py-2 text-xs font-black text-[#07080b]"
-                    >
-                      {isRtl ? 'قبول التحدي' : 'Accept Offer'}
-                    </button>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-                <div className="space-y-3 lg:col-span-5">
-                  {/* Team KPIs */}
-                  <div className="rounded-2xl border border-[#d4af37]/45 bg-[#0c1428] p-3.5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-2 text-sm font-black text-[#f3d26b]">
-                        <BarChart3 className="h-4 w-4" />
-                        {isRtl ? 'مؤشرات أداء الفريق' : 'Team Performance Metrics'}
-                      </span>
-                      <span className="rounded-lg bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-black text-emerald-300">
-                        OVR {avgOvr}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-4 gap-2 text-center">
-                      <div className="rounded-xl border border-emerald-400/35 bg-emerald-950/35 p-2">
-                        <div className="text-[10px] font-bold text-emerald-300">
-                          {isRtl ? 'التناغم' : 'Harmony'}
-                        </div>
-                        <div className="font-display text-lg font-black text-emerald-300 tabular-nums">
-                          {harmony}%
-                        </div>
-                      </div>
-                      <div className="rounded-xl border border-white/10 bg-black/40 p-2">
-                        <div className="text-[10px] font-bold text-slate-400">
-                          {isRtl ? 'المباريات' : 'Played'}
-                        </div>
-                        <div className="font-display text-lg font-black text-white tabular-nums">
-                          {played}
-                        </div>
-                      </div>
-                      <div className="rounded-xl border border-white/10 bg-black/40 p-2">
-                        <div className="text-[10px] font-bold text-slate-400">
-                          {isRtl ? 'ف / ت / خ' : 'W / D / L'}
-                        </div>
-                        <div className="font-display text-sm font-black text-cyan-300 tabular-nums mt-0.5">
-                          {career.competitions.leagueWon}/{career.competitions.leagueDraw}/{career.competitions.leagueLost}
-                        </div>
-                      </div>
-                      <div className="rounded-xl border border-white/10 bg-black/40 p-2">
-                        <div className="text-[10px] font-bold text-slate-400">
-                          {isRtl ? 'نسبة الفوز' : 'Win Rate'}
-                        </div>
-                        <div className="font-display text-lg font-black text-emerald-300 tabular-nums">
-                          {winRate}%
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2 text-[11px] font-bold">
-                      {[
-                        [isRtl ? 'الجاهزية التكتيكية' : 'Tactical Sharpness', avgSharpness, 'bg-cyan-400'],
-                        [isRtl ? 'اللياقة البدنية' : 'Squad Stamina', avgStamina, 'bg-emerald-400'],
-                        [isRtl ? 'الروح المعنوية' : 'Squad Morale', avgMorale, 'bg-amber-400'],
-                      ].map(([lbl, val, bar]) => (
-                        <div key={String(lbl)} className="space-y-1">
-                          <div className="flex justify-between text-slate-200">
-                            <span>{lbl}</span>
-                            <span className="tabular-nums">{val}%</span>
-                          </div>
-                          <div className="h-2 overflow-hidden rounded-full bg-black/55">
-                            <div
-                              className={`h-full rounded-full ${bar}`}
-                              style={{ width: `${val}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Top Performers */}
-                  <div className="rounded-2xl border border-white/15 bg-[#0c1428] p-3.5 space-y-2">
-                    <div className="flex items-center gap-2 text-xs font-black text-cyan-300">
-                      <TrendingUp className="h-4 w-4" />
-                      <span>{isRtl ? 'أبرز لاعبي الفريق تقييماً' : 'Top Squad Performers'}</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {topPerformers.map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between rounded-xl border border-white/10 bg-black/35 px-2.5 py-1.5 text-xs font-bold"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[9px] font-black ${getPosBadgeClass(
-                                p.position
-                              )}`}
-                            >
-                              {p.position}
-                            </span>
-                            <span className="truncate text-white">
-                              {isRtl ? p.nameAr : p.nameEn}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 text-[10px]">
-                            <span className="text-emerald-300">⚽ {p.goals}</span>
-                            <span className="rounded bg-[#d4af37]/20 px-1.5 py-0.5 font-black text-[#f3d26b]">
-                              {p.formScore}/10
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Chronological Performance Log */}
-                <div className="flex flex-col rounded-2xl border border-white/15 bg-[#0c1428] p-3.5 lg:col-span-7">
-                  <div className="mb-2.5 flex items-center justify-between border-b border-white/10 pb-2">
-                    <span className="flex items-center gap-2 text-sm font-black text-[#f3d26b]">
-                      <Activity className="h-4 w-4" />
-                      {isRtl ? 'سجل الأداء (المباريات والتدريبات)' : 'Performance Log (Matches & Drills)'}
-                    </span>
-                    <span className="text-[11px] font-bold text-slate-400">
-                      {logs.length} {isRtl ? 'سجل' : 'entries'}
-                    </span>
-                  </div>
-
-                  {logs.length === 0 ? (
-                    <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/15 bg-black/30 p-8 text-center text-xs font-bold text-slate-400">
-                      {isRtl
-                        ? 'لم تُلعب مباريات أو تدريبات بعد — ابدأ أول تقسيمة أو مباراة ليظهر سجل الأداء الكامل هنا.'
-                        : 'No matches or training drills logged yet. Finish a drill or match to populate the log.'}
-                    </div>
-                  ) : (
-                    <div className="space-y-2 overflow-y-auto max-h-[380px]">
-                      {logs.map((entry) => (
-                        <div
-                          key={entry.id}
-                          className={`rounded-xl border p-2.5 space-y-1 ${
-                            entry.kind === 'match'
-                              ? entry.result === 'W'
-                                ? 'border-emerald-400/45 bg-emerald-950/35'
-                                : entry.result === 'D'
-                                ? 'border-amber-400/45 bg-amber-950/30'
-                                : 'border-red-400/45 bg-red-950/35'
-                              : 'border-sky-400/40 bg-sky-950/30'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs font-black">
-                            <span className="text-white">
-                              {entry.kind === 'match' ? '⚽ ' : '🏋️ '}
-                              {isRtl ? entry.summaryAr : entry.summaryEn}
-                            </span>
-                            <span className="shrink-0 rounded-lg bg-black/50 px-2 py-0.5 text-[10px] text-[#f3d26b] tabular-nums">
-                              ⭐ {entry.ratingScore}/10
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold text-slate-300">
-                            <span>
-                              {isRtl
-                                ? `الموسم ${entry.seasonNumber} · الجولة ${entry.matchday}`
-                                : `S${entry.seasonNumber} · MD ${entry.matchday}`}
-                            </span>
-                            {entry.mvpName && (
-                              <span className="text-cyan-300">
-                                · MVP: {entry.mvpName}
-                              </span>
-                            )}
-                            <span className="text-emerald-300">
-                              · {isRtl ? `روح ${entry.teamSpiritAfter}%` : `Spirit ${entry.teamSpiritAfter}%`}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* SECTION 5: TRANSFER MARKET (18 CLUBS SEARCH + HOUSE NEGOTIATION) */}
+          {/* SECTION 4: TRANSFER MARKET (ALL 18 CLUBS IN HORIZONTAL STRIP + STRICT WINDOW LOCK) */}
           {section === 'market' && (
             <div className="mx-auto max-w-6xl space-y-3">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <button
-                  type="button"
-                  disabled={career.secretTacticsCampActive}
-                  onClick={() => handleBudgetService('secret_tactics')}
-                  className="flex items-center justify-between rounded-xl border border-cyan-400/35 bg-cyan-950/35 px-3 py-2 text-start text-[11px] font-black text-cyan-200 disabled:opacity-50"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Cpu className="h-3.5 w-3.5" />
-                    {isRtl ? 'معسكر تكتيك سري' : 'Secret Tactics'}
-                  </span>
-                  <span className="text-[#f3d26b]">150</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={career.secretTrainingCampActive}
-                  onClick={() => handleBudgetService('secret_training')}
-                  className="flex items-center justify-between rounded-xl border border-emerald-400/35 bg-emerald-950/35 px-3 py-2 text-start text-[11px] font-black text-emerald-200 disabled:opacity-50"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    {isRtl ? 'تدريب سري' : 'Secret Camp'}
-                  </span>
-                  <span className="text-[#f3d26b]">120</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={career.opponentAnalysisActive}
-                  onClick={() => handleBudgetService('analysis')}
-                  className="flex items-center justify-between rounded-xl border border-purple-400/35 bg-purple-950/35 px-3 py-2 text-start text-[11px] font-black text-purple-200 disabled:opacity-50"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Eye className="h-3.5 w-3.5" />
-                    {isRtl ? 'تحليل الخصم' : 'Scout Rival'}
-                  </span>
-                  <span className="text-[#f3d26b]">100</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleBudgetService('unlock_window')}
-                  className="flex items-center justify-between rounded-xl border border-[#d4af37]/45 bg-[#d4af37]/15 px-3 py-2 text-start text-[11px] font-black text-[#f3d26b]"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Unlock className="h-3.5 w-3.5" />
-                    {isRtl ? 'فتح الميركاتو فوراً' : 'Open Market'}
-                  </span>
-                  <span>200</span>
-                </button>
-              </div>
-
               <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/15 bg-[#0c1428] p-3">
-                <div className="flex items-center gap-1.5 rounded-xl bg-black/45 px-3 py-2 flex-1 min-w-[180px]">
+                <div className="flex items-center gap-1.5 rounded-xl bg-black/45 px-3 py-2 flex-1 min-w-[200px]">
                   <Search className="h-4 w-4 text-slate-400" />
                   <input
                     type="text"
@@ -3225,23 +2889,8 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                   />
                 </div>
 
-                <select
-                  value={marketClubFilter}
-                  onChange={(e) => setMarketClubFilter(e.target.value)}
-                  className="h-9 rounded-xl border border-white/15 bg-black/55 px-3 text-xs font-bold text-white outline-none"
-                >
-                  <option value="all">
-                    {isRtl ? 'جميع الأندية (18 نادي)' : 'All 18 Clubs'}
-                  </option>
-                  {EGYPTIAN_CLUBS.filter((c) => c.id !== career.clubId).map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {isRtl ? c.nameAr : c.nameEn}
-                    </option>
-                  ))}
-                </select>
-
                 <span
-                  className={`flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black ${
+                  className={`flex items-center gap-1 rounded-xl px-3 py-2 text-[11px] font-black ${
                     currentWindow !== 'closed'
                       ? 'bg-emerald-500/20 text-emerald-300'
                       : 'bg-red-500/20 text-red-300'
@@ -3254,32 +2903,79 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                   )}
                   {currentWindow === 'closed'
                     ? isRtl
-                      ? 'النافذة مغلقة'
+                      ? 'النافذة مغلقة (انتظر الميركاتو القادم)'
                       : 'Window Closed'
                     : isRtl
-                    ? 'الميركاتو مفتوح (صفقات بلا حد)'
-                    : 'Window Open (Unlimited)'}
+                    ? 'الميركاتو مفتوح'
+                    : 'Window Open'}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {filteredMarketPlayers.slice(0, 30).map((tgt) => {
+              {/* Horizontal Club Filter Strip */}
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setMarketClubFilter('all');
+                  }}
+                  className={`shrink-0 rounded-xl border px-3 py-1.5 text-[11px] font-black ${
+                    marketClubFilter === 'all'
+                      ? 'border-[#d4af37] bg-[#d4af37] text-[#07080b]'
+                      : 'border-white/15 bg-[#0c1428] text-slate-200'
+                  }`}
+                >
+                  {isRtl ? 'كل الأندية' : 'All Clubs'}
+                </button>
+                {EGYPTIAN_CLUBS.filter((c) => c.id !== career.clubId).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setMarketClubFilter(c.id);
+                    }}
+                    className={`shrink-0 rounded-xl border px-3 py-1.5 text-[11px] font-black ${
+                      marketClubFilter === c.id
+                        ? 'border-[#d4af37] bg-[#d4af37] text-[#07080b]'
+                        : 'border-white/15 bg-[#0c1428] text-slate-200'
+                    }`}
+                  >
+                    {isRtl ? c.shortAr : c.shortEn}
+                  </button>
+                ))}
+              </div>
+
+              {/* ALL Matching Egyptian League Players in a Horizontal Scrollable Strip */}
+              <div className="flex gap-2.5 overflow-x-auto pb-2">
+                {filteredMarketPlayers.map((tgt) => {
                   const locked = currentWindow === 'closed';
                   return (
                     <div
                       key={tgt.id}
-                      className="flex items-center justify-between rounded-2xl border border-white/15 bg-[#0c1428] p-3"
+                      className="flex w-[225px] shrink-0 flex-col justify-between gap-2.5 rounded-2xl border border-white/15 bg-[#0c1428] p-3"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-black ${getPosBadgeClass(
+                              tgt.position
+                            )}`}
+                          >
+                            {tgt.position}
+                          </span>
+                          <span className="text-xs font-black text-cyan-300 tabular-nums">
+                            OVR {tgt.rating}
+                          </span>
+                        </div>
                         <div className="truncate text-xs font-black text-white">
                           {isRtl ? tgt.nameAr : tgt.nameEn}
                         </div>
-                        <div className="text-[10px] font-bold text-slate-300">
-                          {isRtl ? tgt.clubNameAr : tgt.clubNameEn} · {tgt.position} ·
-                          OVR {tgt.rating}
+                        <div className="truncate text-[10px] font-bold text-slate-300">
+                          {isRtl ? tgt.clubNameAr : tgt.clubNameEn}
                         </div>
-                        <div className="mt-1 text-[11px] font-black text-[#f3d26b]">
-                          💰 {tgt.askingPrice}
+                        <div className="text-[11px] font-black text-[#f3d26b] tabular-nums">
+                          💰 {tgt.askingPrice.toLocaleString()}
                         </div>
                       </div>
                       <button
@@ -3289,9 +2985,15 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                           soundEngine.playClick();
                           setNegotiateTarget(tgt);
                         }}
-                        className="shrink-0 rounded-xl bg-[#d4af37] px-3 py-2 text-[11px] font-black text-[#07080b] hover:bg-[#f0cd5e] disabled:opacity-40"
+                        className="w-full rounded-xl bg-[#d4af37] px-3 py-2 text-[11px] font-black text-[#07080b] hover:bg-[#f0cd5e] disabled:opacity-40"
                       >
-                        {isRtl ? 'تفاوض بالمنزل' : 'Visit House'}
+                        {locked
+                          ? isRtl
+                            ? 'الميركاتو مغلق'
+                            : 'Closed'
+                          : isRtl
+                          ? 'تفاوض بالمنزل'
+                          : 'Visit House'}
                       </button>
                     </div>
                   );
@@ -3311,870 +3013,46 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
               className="fixed bottom-3 left-3 z-40 flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-300/60 bg-gradient-to-r from-emerald-500 to-green-600 px-4 py-1.5 text-xs font-black text-white shadow-[0_6px_22px_rgba(16,185,129,0.5)] hover:brightness-110 active:scale-95"
             >
               <ArrowLeft className="h-4 w-4" />
-              <span>{isRtl ? 'العودة' : 'Back'}</span>
+              <span>{t.back}</span>
             </button>
           </div>
         );
       })()}
 
-      {/* SCREEN 2: LIVE DRONE MATCH SIMULATION + SIDE-BY-SIDE TACTICS, FORMATION & SUBS */}
-      {screen === 'match' && (
-        <div className="flex flex-1 flex-col gap-2 overflow-hidden p-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#d4af37]/50 bg-[#0c152c] px-3 py-1.5">
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-black text-emerald-300 sm:text-sm">
-                🛡️ {isRtl ? club.shortAr : club.shortEn}
-              </span>
-              <span className="font-display text-xl font-black text-white tabular-nums">
-                {matchHomeScore} - {matchAwayScore}
-              </span>
-              <span className="text-xs font-black text-rose-300 sm:text-sm">
-                {isRtl ? opponent.shortAr : opponent.shortEn} 🎯
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setMatchSpeed((s) => (s === 1 ? 2 : 1));
-                }}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-black ${
-                  matchSpeed === 2
-                    ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
-                    : 'border-white/15 bg-white/5 text-slate-200'
-                }`}
-              >
-                {matchSpeed}x
-              </button>
-
-              <span className="rounded-lg border border-sky-400/35 bg-sky-950/60 px-2 py-1 text-[10px] font-black text-sky-200">
-                {matchWeather === 'clear'
-                  ? isRtl
-                    ? '☀️ مشمس'
-                    : '☀️ Clear'
-                  : matchWeather === 'cold'
-                  ? isRtl
-                    ? '❄️ بارد'
-                    : '❄️ Cold'
-                  : matchWeather === 'windy'
-                  ? isRtl
-                    ? '💨 رياح'
-                    : '💨 Windy'
-                  : matchWeather === 'rain'
-                  ? isRtl
-                    ? '🌧️ مطر'
-                    : '🌧️ Rain'
-                  : isRtl
-                  ? '🌨️ ثلج'
-                  : '🌨️ Snow'}
-              </span>
-              <span className="rounded-lg bg-emerald-500/20 px-2.5 py-1 font-display text-sm font-black text-emerald-300 tabular-nums">
-                {matchMinute}'
-                {stoppageExtra > 0 ? `+${stoppageExtra}'` : ''}
-              </span>
-
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setMatchPaused(true);
-                  setBreakOpen(true);
-                }}
-                className="flex min-h-[34px] items-center gap-1 rounded-xl border border-amber-400/60 bg-amber-500/20 px-2.5 text-xs font-black text-[#facc15] hover:bg-amber-500/30"
-              >
-                <Pause className="h-3.5 w-3.5" />
-                <span>{isRtl ? 'انتظار / بريك' : 'Break'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div dir="ltr" className="grid flex-1 grid-cols-1 gap-2 overflow-hidden lg:grid-cols-12">
-            {/* LEFT SIDEBAR (~1/4-1/3 SCREEN, REF IMAGE 3): TACTICS, SUBS & LIVE ORDERS */}
-            <div
-              dir={isRtl ? 'rtl' : 'ltr'}
-              className="order-2 flex flex-col gap-2 overflow-hidden rounded-2xl border border-white/15 bg-[#0b1326] p-2.5 lg:order-1 lg:col-span-4 xl:col-span-3"
-            >
-              {/* 3 Compact Tabs */}
-              <div className="grid shrink-0 grid-cols-3 gap-1 rounded-xl bg-black/45 p-1 text-[10px] font-black">
-                {(
-                  [
-                    ['tactics', isRtl ? 'التكتيك والأوامر' : 'Tactics'],
-                    ['formation', isRtl ? 'التشكيل والتبديل' : 'Subs'],
-                    ['feed', isRtl ? `المجريات (${matchEvents.length})` : 'Feed'],
-                  ] as const
-                ).map(([tabKey, tabLbl]) => (
-                  <button
-                    key={tabKey}
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      setLiveSideTab(tabKey);
-                    }}
-                    className={`rounded-lg py-1.5 transition ${
-                      liveSideTab === tabKey
-                        ? 'bg-[#d4af37] text-[#07080b]'
-                        : 'text-slate-300 hover:bg-white/5'
-                    }`}
-                  >
-                    {tabLbl}
-                  </button>
-                ))}
-              </div>
-
-              {/* TAB 1: LIVE TACTICS, WIDTH ("هنفتح الملعب") & INSTANT TOUCHLINE ORDERS */}
-              {liveSideTab === 'tactics' && (
-                <div className="flex flex-1 flex-col gap-2 overflow-y-auto pr-0.5 text-[10px]">
-                  <div className="space-y-1">
-                    <div className="font-black text-[#f3d26b]">
-                      {isRtl ? 'انتشار الملعب:' : 'Attacking Width:'}
-                    </div>
-                    <div className="grid grid-cols-3 gap-1 font-black">
-                      {(
-                        [
-                          ['narrow', isRtl ? 'ضيق' : 'Narrow'],
-                          ['balanced', isRtl ? 'متوازن' : 'Balanced'],
-                          ['wider', isRtl ? 'هنفتح الملعب' : 'Much Wider'],
-                        ] as const
-                      ).map(([wk, wl]) => (
-                        <button
-                          key={wk}
-                          type="button"
-                          onClick={() =>
-                            handleQuickLiveOrder(
-                              wk === 'wider' ? 'هنفتح الملعب' : wk === 'narrow' ? 'ضيق' : 'توازن'
-                            )
-                          }
-                          className={`rounded-lg border py-1.5 ${
-                            (career.pitchWidth || 'balanced') === wk
-                              ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
-                              : 'border-white/10 bg-black/35 text-slate-300'
-                          }`}
-                        >
-                          {wl}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="font-black text-slate-300">
-                      {isRtl ? 'أسلوب اللعب والضغط:' : 'Style & Passing:'}
-                    </div>
-                    <div className="grid grid-cols-2 gap-1 font-black">
-                      {(
-                        [
-                          ['balanced', isRtl ? 'توازن' : 'Balanced'],
-                          ['pressing', isRtl ? 'ضغط عالي' : 'High Press'],
-                          ['counter', isRtl ? 'مرتدات' : 'Counter'],
-                          ['defensive', isRtl ? 'دفاع محكم' : 'Defend'],
-                        ] as [ManagerPlayStyle, string][]
-                      ).map(([st, lbl]) => (
-                        <button
-                          key={st}
-                          type="button"
-                          onClick={() => {
-                            soundEngine.playClick();
-                            onUpdateCareer({ ...career, playStyle: st });
-                            setLiveOrderBanner({
-                              text: isRtl ? `تكتيك الفريق: ${lbl}` : `Style: ${lbl}`,
-                              nonce: Date.now(),
-                            });
-                          }}
-                          className={`rounded-lg border py-1.5 ${
-                            career.playStyle === st
-                              ? 'border-[#d4af37] bg-[#d4af37] text-[#07080b]'
-                              : 'border-white/10 bg-black/35 text-slate-200'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="grid grid-cols-2 gap-1 font-black">
-                      <button
-                        type="button"
-                        onClick={() => handleQuickLiveOrder('لمسة واحدة')}
-                        className={`rounded-lg border py-1.5 ${
-                          career.passingStyle === 'one_touch'
-                            ? 'border-sky-400 bg-sky-500/25 text-sky-200'
-                            : 'border-white/10 bg-black/35 text-slate-300'
-                        }`}
-                      >
-                        {isRtl ? 'لمسة واحدة' : '1-Touch'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          soundEngine.playClick();
-                          onUpdateCareer({ ...career, passingStyle: 'mixed' });
-                        }}
-                        className={`rounded-lg border py-1.5 ${
-                          (career.passingStyle || 'mixed') === 'mixed'
-                            ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d26b]'
-                            : 'border-white/10 bg-black/35 text-slate-300'
-                        }`}
-                      >
-                        {isRtl ? 'تمرير متنوع' : 'Mixed'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="font-black text-cyan-300">
-                      {isRtl ? 'الريتم وأوامر فورية للاعبين:' : 'Tempo & Instant Orders:'}
-                    </div>
-                    <div className="grid grid-cols-3 gap-1 font-black">
-                      {(
-                        [
-                          ['calm', isRtl ? 'هادئ' : 'Calm'],
-                          ['balanced', isRtl ? 'متوازن' : 'Normal'],
-                          ['fast', isRtl ? 'سريع' : 'Fast'],
-                        ] as const
-                      ).map(([tk, tl]) => (
-                        <button
-                          key={tk}
-                          type="button"
-                          onClick={() => {
-                            soundEngine.playClick();
-                            onUpdateCareer({ ...career, tempo: tk });
-                          }}
-                          className={`rounded-lg border py-1 ${
-                            (career.tempo || 'calm') === tk
-                              ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
-                              : 'border-white/10 bg-black/35 text-slate-300'
-                          }`}
-                        >
-                          {tl}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap gap-1 pt-0.5 font-black">
-                      {[
-                        isRtl ? 'اثبتوا في مكانكم' : 'Hold Shape',
-                        isRtl ? 'اضغطوا' : 'Press High',
-                        isRtl ? 'هاجموا' : 'Attack',
-                        isRtl ? 'هدوا الريتم' : 'Calm Down',
-                      ].map((cmd) => (
-                        <button
-                          key={cmd}
-                          type="button"
-                          onClick={() => handleQuickLiveOrder(cmd)}
-                          className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-slate-100 hover:border-[#facc15]"
-                        >
-                          {cmd}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="mt-auto flex gap-1 pt-1">
-                    <input
-                      type="text"
-                      value={liveOrderInput}
-                      onChange={(e) => setLiveOrderInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleQuickLiveOrder(liveOrderInput);
-                      }}
-                      placeholder={
-                        isRtl
-                          ? 'أمر فوري (هنفتح الملعب / اثبتوا)...'
-                          : 'Live order (much wider / hold)...'
-                      }
-                      className="h-8 flex-1 rounded-lg border border-white/15 bg-black/55 px-2 text-[10px] font-bold text-white outline-none focus:border-[#d4af37]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleQuickLiveOrder(liveOrderInput)}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#d4af37] text-[#07080b]"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 2: LIVE FORMATION PRESETS, PLAYER INSTRUCTIONS & 1-CLICK SUBS */}
-              {liveSideTab === 'formation' && (
-                <div className="flex flex-1 flex-col gap-2 overflow-y-auto pr-0.5 text-[10px]">
-                  <div className="space-y-1">
-                    <div className="font-black text-[#f3d26b]">
-                      {isRtl ? 'تغيير التشكيل مباشرة:' : 'Live Formation:'}
-                    </div>
-                    <div className="grid grid-cols-3 gap-1 font-black">
-                      {FORMATION_PRESETS.map((pr, idx) => (
-                        <button
-                          key={pr.id}
-                          type="button"
-                          onClick={() => {
-                            soundEngine.playClick();
-                            setPresetIdx(idx);
-                            const updatedSquad = career.squad.map((p): ManagerPlayer => {
-                              if (!p.starter || p.slotIndex < 0) return p;
-                              const pair = pr.coords[p.slotIndex] || [p.pitchX, p.pitchY];
-                              return { ...p, pitchX: pair[0], pitchY: pair[1] };
-                            });
-                            onUpdateCareer({ ...career, squad: updatedSquad });
-                            setLiveOrderBanner({
-                              text: isRtl ? `خطة: ${pr.nameAr}` : `Shape: ${pr.nameEn}`,
-                              nonce: Date.now(),
-                            });
-                          }}
-                          className={`rounded-lg border py-1.5 ${
-                            presetIdx === idx
-                              ? 'border-[#d4af37] bg-[#d4af37]/20 text-[#f3d26b]'
-                              : 'border-white/10 bg-black/35 text-slate-300'
-                          }`}
-                        >
-                          {pr.id}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Direct Instant Substitution */}
-                  <div className="rounded-xl border border-emerald-400/35 bg-emerald-950/25 p-2 space-y-1.5">
-                    <div className="font-black text-emerald-300">
-                      🔄 {isRtl ? 'تبديل فوري في الملعب:' : 'Instant Pitch Sub:'}
-                    </div>
-                    <div className="grid grid-cols-2 gap-1">
-                      <select
-                        value={breakSubOutId}
-                        onChange={(e) => setBreakSubOutId(e.target.value)}
-                        className="h-8 rounded-lg border border-white/15 bg-black/55 px-1.5 text-[10px] font-bold text-red-200"
-                      >
-                        {starters.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            ↓ #{s.number} {isRtl ? s.nameAr : s.nameEn}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={breakSubInId}
-                        onChange={(e) => setBreakSubInId(e.target.value)}
-                        className="h-8 rounded-lg border border-white/15 bg-black/55 px-1.5 text-[10px] font-bold text-emerald-200"
-                      >
-                        {bench.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            ↑ #{b.number} {isRtl ? b.nameAr : b.nameEn}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleMidMatchSubstitution}
-                      className="min-h-[30px] w-full rounded-lg bg-emerald-400 text-[10px] font-black text-[#042412] hover:bg-emerald-300"
-                    >
-                      {isRtl ? 'تنفيذ التبديل الآن' : 'Execute Sub Now'}
-                    </button>
-                  </div>
-
-                  {/* Per-Player Quick Role Toggle */}
-                  <div className="space-y-1">
-                    <div className="font-black text-slate-300">
-                      {isRtl ? 'توجيه اللاعبين الأساسيين:' : 'Starter Roles:'}
-                    </div>
-                    {starters
-                      .filter((s) => s.position !== 'GK')
-                      .map((s) => (
-                        <div
-                          key={s.id}
-                          className="flex items-center justify-between gap-1 rounded-lg border border-white/10 bg-black/35 px-2 py-1"
-                        >
-                          <span className="truncate font-black text-white">
-                            #{s.number} {isRtl ? s.nameAr : s.nameEn}
-                          </span>
-                          <select
-                            value={s.instruction}
-                            onChange={(e) => {
-                              const nextInstr = e.target.value as ManagerPlayerInstruction;
-                              onUpdateCareer({
-                                ...career,
-                                squad: career.squad.map((p) =>
-                                  p.id === s.id ? { ...p, instruction: nextInstr } : p
-                                ),
-                              });
-                            }}
-                            className="rounded border border-white/15 bg-[#0a1328] px-1.5 py-0.5 text-[9px] font-black text-cyan-200"
-                          >
-                            <option value="default">{isRtl ? 'عادي' : 'Default'}</option>
-                            <option value="stay_back">{isRtl ? 'اثبت ورا' : 'Stay Back'}</option>
-                            <option value="join_attack">{isRtl ? 'تقدم للهجوم' : 'Join Attack'}</option>
-                            <option value="press_high">{isRtl ? 'اضغط عالي' : 'Press High'}</option>
-                            <option value="tight_mark">{isRtl ? 'راقب' : 'Tight Mark'}</option>
-                            <option value="ease_tackles">{isRtl ? 'هدي اللعب' : 'Ease Tackles'}</option>
-                          </select>
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 3: LIVE MATCH & REFEREE FEED */}
-              {liveSideTab === 'feed' && (
-                <div className="flex flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5">
-                  {matchEvents.length === 0 ? (
-                    <div className="flex flex-1 items-center justify-center text-center text-[11px] font-bold text-slate-400">
-                      {isRtl ? 'المباراة جارية... شاهد التحركات والتمريرات!' : 'Match underway...'}
-                    </div>
-                  ) : (
-                    matchEvents.map((ev, i) => (
-                      <div
-                        key={i}
-                        className={`rounded-xl border px-2.5 py-2 text-[10.5px] font-bold ${
-                          ev.type === 'goal'
-                            ? 'border-emerald-400/50 bg-emerald-950/50 text-emerald-100'
-                            : ev.type === 'penalty' || ev.type === 'red'
-                            ? 'border-red-400/60 bg-red-950/50 text-red-100'
-                            : ev.type === 'yellow' || ev.type === 'injury'
-                            ? 'border-amber-400/55 bg-amber-950/45 text-amber-100'
-                            : 'border-white/10 bg-black/40 text-slate-200'
-                        }`}
-                      >
-                        <span className="me-1.5 font-mono text-[#f3d26b]">
-                          {ev.minute}'
-                        </span>
-                        {isRtl ? ev.textAr : ev.textEn}
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* HUGE CENTER-RIGHT VERTICAL DRONE PITCH (REF IMAGE 3) */}
-            <div className="order-1 relative min-h-[280px] lg:order-2 lg:col-span-8 xl:col-span-9">
-              <ManagerPitchCanvas
-                mode="match"
-                paused={matchPaused}
-                playStyle={career.playStyle}
-                teamMentality={career.teamMentality}
-                defensiveLine={career.defensiveLine}
-                pressingIntensity={career.pressingIntensity}
-                passingStyle={career.passingStyle || 'mixed'}
-                pitchWidth={career.pitchWidth || 'balanced'}
-                tempo={career.tempo || 'calm'}
-                matchSpeed={matchSpeed}
-                liveOrderBanner={liveOrderBanner}
-                weather={matchWeather}
-                squad={career.squad}
-                homeColor="#dc2626"
-                awayColor={opponent.primary}
-                homeName={isRtl ? club.shortAr : club.shortEn}
-                awayName={isRtl ? opponent.shortAr : opponent.shortEn}
-                lang={lang}
-                secretTacticsActive={career.secretTacticsCampActive}
-                secretTrainingActive={career.secretTrainingCampActive}
-                opponentAnalysisActive={career.opponentAnalysisActive}
-                opponentRating={opponent.rating}
-                refMoveInput={{ x: 0, y: 0 }}
-                whistleTrigger={0}
-                halftimeResumedNonce={halftimeResumedNonce}
-                onClockUpdate={(m, hs, as, extra = 0) => {
-                  setMatchMinute(m);
-                  setMatchHomeScore(hs);
-                  setMatchAwayScore(as);
-                  if (extra > 0) setStoppageExtra(extra);
-                }}
-                onMatchEvent={(ev) =>
-                  setMatchEvents((prev) => [ev, ...prev].slice(0, 16))
-                }
-                onCrucialPrompt={(pr) => {
-                  setMatchPaused(true);
-                  setCrucialPrompt(pr);
-                }}
-                onHalftime={() => {
-                  setMatchPaused(true);
-                  setHalftimeOpen(true);
-                }}
-                onYellowCard={(playerId) => {
-                  onUpdateCareer({
-                    ...career,
-                    squad: career.squad.map((p): ManagerPlayer =>
-                      p.id === playerId
-                        ? {
-                            ...p,
-                            yellowCard: true,
-                            pendingQuestion: buildQuestionForPlayer({
-                              ...p,
-                              yellowCard: true,
-                            }),
-                          }
-                        : p
-                    ),
-                  });
-                }}
-                onRedCard={(playerId) => {
-                  onUpdateCareer({
-                    ...career,
-                    squad: career.squad.map((p): ManagerPlayer =>
-                      p.id === playerId ? { ...p, redCard: true } : p
-                    ),
-                  });
-                }}
-                onPlayerInjury={(playerId, lvl) => {
-                  onUpdateCareer({
-                    ...career,
-                    squad: career.squad.map((p): ManagerPlayer =>
-                      p.id === playerId
-                        ? {
-                            ...p,
-                            injury: lvl,
-                            injuryDaysLeft: lvl === 'injured' ? 3 : 1,
-                          }
-                        : p
-                    ),
-                  });
-                }}
-                onMatchFinish={handleFinishMatch}
-              />
-            </div>
-          </div>
-
-          {halftimeOpen && (
-            <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/82 p-4">
-              <div className="w-full max-w-lg rounded-2xl border-2 border-[#d4af37] bg-[#0a1328] p-5 space-y-3 shadow-2xl">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-base font-black text-[#f3d26b]">
-                    ⏱️ 45'{' '}
-                    {isRtl
-                      ? 'استراحة بين الشوطين — غرفة الملابس'
-                      : 'Halftime Dressing Room'}
-                  </h3>
-                  <span className="font-display text-lg font-black text-white">
-                    {matchHomeScore} - {matchAwayScore}
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  value={halftimeSpeechInput}
-                  onChange={(e) => setHalftimeSpeechInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleHalftimeSpeechSubmit();
-                  }}
-                  placeholder={
-                    isRtl
-                      ? 'اكتب كلمتك التكتيكية أو التحفيزية للاعبين...'
-                      : 'Type your halftime tactical or motivational talk...'
-                  }
-                  className="h-10 w-full rounded-xl border border-white/20 bg-black/55 px-3 text-xs font-bold text-white outline-none focus:border-[#d4af37]"
-                />
-                <button
-                  type="button"
-                  onClick={handleHalftimeSpeechSubmit}
-                  className="min-h-[42px] w-full rounded-xl bg-[#d4af37] text-xs font-black text-[#07080b]"
-                >
-                  {isRtl
-                    ? 'إرسال الكلمة وبدء الشوط الثاني'
-                    : 'Deliver Talk & Start 2nd Half'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {breakOpen && (
-            <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/82 p-4">
-              <div className="w-full max-w-lg rounded-2xl border-2 border-[#d4af37] bg-[#0a1328] p-5 space-y-3 shadow-2xl">
-                <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                  <h3 className="text-sm font-black text-[#f3d26b]">
-                    ⏸️ {isRtl ? 'توقف تكتيكي وتبديلات الملعب' : 'Tactical Break & Live Subs'}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBreakOpen(false);
-                      setMatchPaused(false);
-                    }}
-                    className="rounded-lg p-1 text-slate-300 hover:bg-white/10"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-bold text-red-300 block mb-1">
-                      {isRtl ? 'اللاعب الخارج:' : 'Sub Out:'}
-                    </label>
-                    <select
-                      value={breakSubOutId}
-                      onChange={(e) => setBreakSubOutId(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-white/15 bg-black/50 px-2 text-xs font-bold text-white"
-                    >
-                      {starters.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          #{s.number} {isRtl ? s.nameAr : s.nameEn}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold text-emerald-300 block mb-1">
-                      {isRtl ? 'البديل الداخل:' : 'Sub In:'}
-                    </label>
-                    <select
-                      value={breakSubInId}
-                      onChange={(e) => setBreakSubInId(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-white/15 bg-black/50 px-2 text-xs font-bold text-white"
-                    >
-                      {bench.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          #{b.number} {isRtl ? b.nameAr : b.nameEn}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleMidMatchSubstitution}
-                  className="min-h-[38px] w-full rounded-xl border border-emerald-400/60 bg-emerald-950/50 text-xs font-black text-emerald-200 hover:bg-emerald-900/60"
-                >
-                  🔄{' '}
-                  {isRtl
-                    ? 'إجراء التبديل (يرفع الحكم الرابع اللوحة)'
-                    : 'Make Sub (4th Official Board)'}
-                </button>
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={breakChatInput}
-                    onChange={(e) => setBreakChatInput(e.target.value)}
-                    placeholder={
-                      isRtl
-                        ? 'توجيه سريع للاعبين (اضغطوا / دافعوا)...'
-                        : 'Quick touchline instruction...'
-                    }
-                    className="h-9 flex-1 rounded-xl border border-white/15 bg-black/50 px-3 text-xs font-bold text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!breakChatInput.trim()) return;
-                      const res = analyzeHalftimeSpeech(
-                        breakChatInput,
-                        matchHomeScore,
-                        matchAwayScore
-                      );
-                      onUpdateCareer({
-                        ...career,
-                        teamMentality: res.mentalityHint ?? career.teamMentality,
-                      });
-                      setBreakChatInput('');
-                      showToast(
-                        isRtl ? 'تم إبلاغ اللاعبين على الخط!' : 'Touchline order relayed!'
-                      );
-                    }}
-                    className="rounded-xl bg-sky-500 px-3 text-xs font-black text-[#041426]"
-                  >
-                    {isRtl ? 'تطبيق' : 'Apply'}
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBreakOpen(false);
-                    setMatchPaused(false);
-                  }}
-                  className="min-h-[40px] w-full rounded-xl bg-[#d4af37] text-xs font-black text-[#07080b]"
-                >
-                  ▶ {isRtl ? 'استئناف المباراة' : 'Resume Match'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {crucialPrompt && (
-            <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/82 p-4">
-              <div className="w-full max-w-md rounded-2xl border-2 border-[#facc15] bg-[#0c1428] p-5 space-y-3 shadow-2xl">
-                <div className="text-sm font-black text-[#facc15]">
-                  ⚡ {crucialPrompt.minute}'{' '}
-                  {isRtl ? crucialPrompt.titleAr : crucialPrompt.titleEn}
-                </div>
-                <p className="text-xs font-bold text-slate-200">
-                  {isRtl ? crucialPrompt.descAr : crucialPrompt.descEn}
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onUpdateCareer({
-                        ...career,
-                        playStyle: 'pressing',
-                        teamMentality: 'attacking',
-                      });
-                      setCrucialPrompt(null);
-                      setMatchPaused(false);
-                    }}
-                    className="min-h-[40px] rounded-xl bg-[#d4af37] text-xs font-black text-[#07080b]"
-                  >
-                    {isRtl ? 'ضغط هجومي شامل' : 'All-Out Press'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onUpdateCareer({
-                        ...career,
-                        playStyle: 'defensive',
-                        teamMentality: 'cautious',
-                      });
-                      setCrucialPrompt(null);
-                      setMatchPaused(false);
-                    }}
-                    className="min-h-[40px] rounded-xl border border-sky-400/50 bg-sky-950/60 text-xs font-black text-sky-200"
-                  >
-                    {isRtl ? 'إغلاق المساحات' : 'Lock Defense'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+      {/* SCREEN 2: OSM-STYLE MATCH BROADCAST (REF IMAGE 1) */}
+      {screen === 'broadcast' && (
+        <MatchBroadcastView
+          lang={lang}
+          homeClub={club}
+          awayClub={opponent}
+          managerName={career.managerName || 'النبراوي'}
+          squad={career.squad}
+          opponentRating={opponent.rating}
+          teamMentality={career.teamMentality}
+          playStyle={career.playStyle}
+          secretTacticsActive={career.secretTacticsCampActive}
+          secretTrainingActive={career.secretTrainingCampActive}
+          opponentAnalysisActive={career.opponentAnalysisActive}
+          matchday={career.matchday}
+          onExitBack={() => setScreen('hub')}
+          onCompleteMatch={(hs, as, mvpId) =>
+            handleFinishMatch(hs, as, mvpId, career.activeCompetition)
+          }
+        />
       )}
 
-      {/* SCREEN 3: LIVE DRONE SCRIMMAGE TRAINING PITCH */}
-      {screen === 'training' && (
-        <div className="flex flex-1 flex-col gap-2 overflow-hidden p-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-950/25 px-3 py-1.5">
-            <div>
-              <div className="text-xs font-black text-[#f3d26b] sm:text-sm">
-                {t.managerTrainingPitchTitle} ·{' '}
-                {isRtl ? career.trainingNoteAr : career.trainingNoteEn}
-              </div>
-              <div className="text-[11px] font-semibold text-slate-200">
-                {t.managerTrainingPitchHint} ({drillsDone})
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleQuickLiveOrder('هنفتح الملعب')}
-                className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-black ${
-                  career.pitchWidth === 'wider'
-                    ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
-                    : 'border-white/15 bg-black/40 text-slate-200'
-                }`}
-              >
-                {isRtl ? 'هنفتح الملعب' : 'Much Wider'}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickLiveOrder('لمسة واحدة')}
-                className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-black ${
-                  career.passingStyle === 'one_touch'
-                    ? 'border-sky-400 bg-sky-500/25 text-sky-200'
-                    : 'border-white/15 bg-black/40 text-slate-200'
-                }`}
-              >
-                {isRtl ? 'لمسة واحدة' : '1-Touch'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setWhistleCount((c) => c + 1);
-                  setDrillsDone((d) => d + 1);
-                }}
-                className="flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#facc15] px-3 text-xs font-black text-[#07080b] shadow-lg active:scale-95"
-              >
-                <Megaphone className="h-4 w-4" />
-                <span>{t.managerWhistleBtn}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleFinishTrainingSession(Math.max(1, drillsDone))}
-                className="flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-400 px-3 text-xs font-black text-[#042412] active:scale-95"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                <span>{isRtl ? 'إنهاء التدريب' : 'Finish Drill'}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="relative flex-1 min-h-[240px]">
-            <ManagerPitchCanvas
-              mode="training"
-              paused={false}
-              playStyle={career.playStyle}
-              teamMentality={career.teamMentality}
-              defensiveLine={career.defensiveLine}
-              pressingIntensity={career.pressingIntensity}
-              passingStyle={career.passingStyle || 'mixed'}
-              pitchWidth={career.pitchWidth || 'balanced'}
-              tempo={career.tempo || 'calm'}
-              liveOrderBanner={liveOrderBanner}
-              scrimmageFocusType={career.scrimmageFocusType}
-              weather="clear"
-              squad={career.squad}
-              homeColor="#0d9488"
-              awayColor="#f59e0b"
-              homeName={isRtl ? club.shortAr : club.shortEn}
-              awayName={isRtl ? 'البدلاء' : 'Reserves'}
-              lang={lang}
-              secretTacticsActive={false}
-              secretTrainingActive={false}
-              opponentAnalysisActive={false}
-              opponentRating={club.rating}
-              refMoveInput={refInput}
-              whistleTrigger={whistleCount}
-              onTrainingComplete={handleFinishTrainingSession}
-            />
-
-            <div className="absolute bottom-3 start-3 grid grid-cols-3 gap-1 rounded-xl border border-white/15 bg-black/60 p-1.5">
-              <div />
-              <button
-                type="button"
-                onPointerDown={() => setRefInput({ x: 0, y: -1 })}
-                onPointerUp={() => setRefInput({ x: 0, y: 0 })}
-                className="flex h-8 w-8 items-center justify-center rounded bg-white/15 text-xs font-black"
-              >
-                ▲
-              </button>
-              <div />
-              <button
-                type="button"
-                onPointerDown={() => setRefInput({ x: -1, y: 0 })}
-                onPointerUp={() => setRefInput({ x: 0, y: 0 })}
-                className="flex h-8 w-8 items-center justify-center rounded bg-white/15 text-xs font-black"
-              >
-                ◀
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => setRefInput({ x: 0, y: 1 })}
-                onPointerUp={() => setRefInput({ x: 0, y: 0 })}
-                className="flex h-8 w-8 items-center justify-center rounded bg-white/15 text-xs font-black"
-              >
-                ▼
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => setRefInput({ x: 1, y: 0 })}
-                onPointerUp={() => setRefInput({ x: 0, y: 0 })}
-                className="flex h-8 w-8 items-center justify-center rounded bg-white/15 text-xs font-black"
-              >
-                ▶
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* SCREEN 4: POST-MATCH REPORT & PRESS CONFERENCE */}
+      {/* SCREEN 3: POST-MATCH RESULT & DUES (NO PRESS CONFERENCES!) */}
       {screen === 'report' && lastReport && (
         <div className="flex flex-1 items-center justify-center overflow-y-auto p-4">
-          <div className="w-full max-w-2xl rounded-2xl border-2 border-[#d4af37]/70 bg-[#0a1226] p-5 space-y-4 shadow-2xl">
+          <div className="w-full max-w-xl rounded-2xl border-2 border-[#d4af37]/70 bg-[#0a1226] p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div className="flex items-center gap-2 text-base font-black text-[#f3d26b]">
                 <Award className="h-5 w-5" />
                 <span>{t.managerReportTitle}</span>
               </div>
-              <span className="rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-black text-emerald-300">
-                +{lastReport.budgetEarned} {isRtl ? 'بوينت مكافأة 💰' : 'Points 💰'}
+              <span className="rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-black text-emerald-300 tabular-nums">
+                +{lastReport.budgetEarned.toLocaleString()}{' '}
+                {isRtl ? 'مكافأة 💰' : 'Bonus 💰'}
               </span>
             </div>
 
@@ -4195,100 +3073,76 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
               <span className="text-white">{lastReport.mvpName}</span>
             </div>
 
-            {!lastReport.pressAnswered ? (
-              <div className="space-y-2.5">
-                <div className="text-xs font-black text-[#f3d26b]">
-                  🎙️ {t.managerPressTitle}
-                </div>
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={pressFreeInput}
-                    onChange={(e) => setPressFreeInput(e.target.value)}
-                    placeholder={
-                      isRtl
-                        ? 'اكتب تصريحك الحر للصحافة...'
-                        : 'Type your custom press statement...'
-                    }
-                    className="h-9 flex-1 rounded-xl border border-white/15 bg-black/50 px-3 text-xs font-bold text-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!pressFreeInput.trim()) return;
-                      const res = analyzePressStatement(pressFreeInput);
-                      soundEngine.playClick();
-                      onUpdateCareer({
-                        ...career,
-                        teamSpirit: Math.max(
-                          20,
-                          Math.min(100, career.teamSpirit + res.spiritDelta)
-                        ),
-                        boardConfidence: Math.max(
-                          20,
-                          Math.min(100, career.boardConfidence + res.confidenceDelta)
-                        ),
-                        lastPressStatementAr: res.replyAr,
-                        lastPressStatementEn: res.replyEn,
-                      });
-                      setLastReport({ ...lastReport, pressAnswered: true });
-                      showToast(isRtl ? res.replyAr : res.replyEn);
-                    }}
-                    className="rounded-xl bg-sky-500 px-3 text-xs font-black text-[#041426]"
-                  >
-                    {isRtl ? 'نشر' : 'Publish'}
-                  </button>
-                </div>
-
-                {MANAGER_PRESS_CHOICES.map((ch) => (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      onUpdateCareer({
-                        ...career,
-                        teamSpirit: Math.max(
-                          20,
-                          Math.min(100, career.teamSpirit + ch.spiritDelta)
-                        ),
-                        boardConfidence: Math.max(
-                          20,
-                          Math.min(100, career.boardConfidence + ch.confidenceDelta)
-                        ),
-                        lastPressStatementAr: ch.replyAr,
-                        lastPressStatementEn: ch.replyEn,
-                      });
-                      setLastReport({ ...lastReport, pressAnswered: true });
-                      showToast(isRtl ? ch.replyAr : ch.replyEn);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-start text-xs font-bold text-white hover:border-[#d4af37] hover:bg-[#d4af37]/15 transition"
-                  >
-                    <span>{isRtl ? ch.labelAr : ch.labelEn}</span>
-                    <span className="text-[10px] text-emerald-300 shrink-0 ms-2">
-                      {ch.spiritDelta >= 0 ? `+${ch.spiritDelta}` : ch.spiritDelta} 🔥
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setScreen('hub')}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#d4af37] text-sm font-black text-[#07080b] hover:bg-[#f0cd5e]"
-              >
-                <RefreshCw className="h-4 w-4" />
-                <span>
-                  {isRtl ? 'العودة لغرفة المدير الفني' : 'Return to Manager Dugout'}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setScreen('hub');
+                setSection('home');
+              }}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#d4af37] text-sm font-black text-[#07080b] hover:bg-[#f0cd5e]"
+            >
+              <RefreshCw className="h-4 w-4" />
+              <span>{t.mainMenu}</span>
+            </button>
           </div>
         </div>
       )}
 
-      {/* INDEPENDENT CLUB SWITCHER MODAL (18 Clubs) */}
+      {/* MATCH ENTRY CHOICE MODAL ("مشاهدة" vs "تخطي" + "العودة") */}
+      {matchChoiceOpen && (
+        <div className="fixed inset-0 z-[88] flex items-center justify-center bg-black/88 p-4">
+          <div className="w-full max-w-md rounded-2xl border-2 border-[#d4af37]/75 bg-[#091227] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+              <div className="text-sm font-black text-[#f3d26b]">
+                {isRtl
+                  ? `مباراة الجولة ${career.matchday}/34`
+                  : `Matchday ${career.matchday}/34`}
+              </div>
+              <button
+                type="button"
+                onClick={() => setMatchChoiceOpen(false)}
+                className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-black text-slate-200 hover:bg-white/10"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>{t.back}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/45 px-4 py-3 text-center">
+              <span className="text-sm font-black text-white">
+                {isRtl ? club.nameAr : club.nameEn}
+              </span>
+              <span className="text-sm font-black text-[#facc15]">VS</span>
+              <span className="text-sm font-black text-cyan-200">
+                {isRtl ? opponent.nameAr : opponent.nameEn}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => handleLaunchBroadcast(activeSequentialComp)}
+                className="flex min-h-[52px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] text-sm font-black text-white shadow-lg hover:brightness-110 active:scale-95"
+              >
+                <Eye className="h-4 w-4" />
+                <span>{isRtl ? 'مشاهدة' : 'Watch'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSkipMatch(activeSequentialComp)}
+                className="flex min-h-[52px] items-center justify-center gap-2 rounded-2xl border border-[#d4af37]/70 bg-[#d4af37] text-sm font-black text-[#07080b] shadow-lg hover:bg-[#f0cd5e] active:scale-95"
+              >
+                <SkipForward className="h-4 w-4" />
+                <span>{isRtl ? 'تخطي' : 'Skip'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* END-OF-SEASON OFFICIAL CLUB OFFER SWITCHER MODAL */}
       {showClubSwitcher && (
         <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/82 p-4">
           <div className="flex max-h-[84dvh] w-full max-w-2xl flex-col rounded-2xl border border-[#d4af37]/60 bg-[#0a1226] p-4 shadow-2xl">
@@ -4297,53 +3151,52 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                 <Building2 className="h-4 w-4" />
                 <span>
                   {isRtl
-                    ? 'اختر نادياً لبدء قيادة فنية مستقلة'
-                    : 'Choose Any Club for Independent Manager Career'}
+                    ? 'عرض رسمي للانتقال بعد انتهاء الموسم'
+                    : 'End-of-Season Official Club Transfer'}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowClubSwitcher(false)}
-                className="rounded-lg p-1 text-slate-300 hover:bg-white/10"
+                className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-black text-slate-200 hover:bg-white/10"
               >
-                <X className="h-4 w-4" />
+                <span>{t.back}</span>
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <div className="mt-3 grid grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
+            <div className="mt-3 flex gap-2.5 overflow-x-auto pb-2">
               {EGYPTIAN_CLUBS.map((c) => {
                 const active = c.id === career.clubId;
-                const unlockedByOffer = career.pendingClubOffer?.clubId === c.id;
-                const isBigClubLocked =
-                  c.rating > STARTER_MANAGER_MAX_RATING &&
-                  !unlockedByOffer &&
-                  career.trophies.length === 0 &&
-                  c.id !== career.clubId;
+                const unlockedByOffer =
+                  Boolean(career.seasonEndedOfferUnlocked) &&
+                  career.pendingClubOffer?.clubId === c.id;
+                const isLocked = !unlockedByOffer && !active;
                 return (
                   <button
                     key={c.id}
                     type="button"
-                    disabled={isBigClubLocked}
+                    disabled={isLocked || active}
                     onClick={() => {
                       soundEngine.playClick();
                       onResetCareer(c.id, career.managerName || managerNameInput.trim());
                       setShowClubSwitcher(false);
                       showToast(
                         isRtl
-                          ? `بدأت مسيرتك التدريبية مع ${c.nameAr}!`
-                          : `Started managing ${c.nameEn}!`
+                          ? `تم قبول العرض الرسمي مع ${c.nameAr}!`
+                          : `Accepted official offer with ${c.nameEn}!`
                       );
                     }}
-                    className={`flex items-center gap-2 rounded-xl border p-2.5 text-start transition ${
+                    className={`flex w-[195px] shrink-0 items-center gap-2 rounded-xl border p-3 text-start transition ${
                       active
                         ? 'border-[#d4af37] bg-[#d4af37]/20'
-                        : isBigClubLocked
+                        : isLocked
                         ? 'cursor-not-allowed border-white/5 bg-black/25 opacity-45'
-                        : 'border-white/10 bg-black/40 hover:border-white/35'
+                        : 'border-emerald-400/70 bg-emerald-950/40 hover:border-[#facc15]'
                     }`}
                   >
                     <span
-                      className="h-7 w-7 shrink-0 rounded-lg border border-white/60"
+                      className="h-8 w-8 shrink-0 rounded-lg border border-white/60"
                       style={{
                         background: `linear-gradient(135deg, ${c.primary}, ${c.secondary})`,
                       }}
@@ -4354,9 +3207,9 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                       </div>
                       <div className="flex items-center gap-1 text-[10px] font-bold text-[#f3d26b]">
                         <span>OVR {c.rating}</span>
-                        {isBigClubLocked && (
+                        {isLocked && (
                           <span className="text-slate-400">
-                            🔒 {isRtl ? 'يُفتح بالبطولات' : 'Win Title'}
+                            🔒 {isRtl ? 'نهاية الموسم' : 'Season End'}
                           </span>
                         )}
                       </div>
@@ -4406,6 +3259,10 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
             starter: true,
             kickTaker: tgt.position === 'FWD' || tgt.position === 'MID',
             instruction: 'default',
+            aptitude: Math.max(
+              0.55,
+              Math.min(0.95, Number((0.65 + (tgt.rating % 25) * 0.01).toFixed(2)))
+            ),
             pendingQuestion: null,
           };
           const updatedSquad: ManagerPlayer[] = [
@@ -4429,8 +3286,8 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
           setNegotiateTarget(null);
           showToast(
             isRtl
-              ? `تم التعاقد مع ${tgt.nameAr} بنجاح!`
-              : `Signed ${tgt.nameEn} to the squad!`
+              ? `تم التعاقد مع ${tgt.nameAr} مقابل ${finalFee.toLocaleString()}!`
+              : `Signed ${tgt.nameEn} for ${finalFee.toLocaleString()}!`
           );
         }}
       />
@@ -4463,16 +3320,16 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
         </div>
       )}
 
-      {/* Smooth Black-Gradient Transition Overlay for Training */}
-      {trainingFade !== 'idle' && (
+      {/* Smooth Black-Gradient Transition Overlay for Match Broadcast / Skip */}
+      {playFade !== 'idle' && (
         <div
-          className={`pointer-events-none fixed inset-0 z-[120] bg-gradient-to-b from-black via-[#02040a] to-black transition-opacity duration-300 ${
-            trainingFade === 'out' ? 'opacity-100' : 'opacity-0'
+          className={`pointer-events-none fixed inset-0 z-[120] bg-gradient-to-b from-black via-[#02040a] to-black transition-opacity duration-350 ${
+            playFade === 'out' ? 'opacity-100' : 'opacity-0'
           }`}
         />
       )}
 
-      {/* Smooth Gradual Black-Gradient Transition Overlay for Bottom-Dock Pages (~1.0s) */}
+      {/* Smooth Gradual Black-Gradient Transition Overlay for Bottom-Dock Pages */}
       {(sectionFade !== 'idle' || sectionFadeLabel) && (
         <div
           dir={isRtl ? 'rtl' : 'ltr'}

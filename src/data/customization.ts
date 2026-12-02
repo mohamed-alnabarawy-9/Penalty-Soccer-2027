@@ -10,9 +10,10 @@ import {
   TakerLineupEntry,
 } from '../types/game';
 
-export const WIN_MATCH_BONUS_COINS = 35;
+export const WIN_MATCH_BONUS_COINS = 35_000;
 export const SEASON_LENGTH = 17; // 18 clubs round-robin -> 17 rounds
 export const STARTER_CLUB_IDS = ['ghazl-mahalla', 'el-gouna', 'pharco'];
+export const DAILY_SEVEN_DAY_REWARDS = [7000, 6000, 5000, 4000, 3000, 2000, 1000] as const;
 export const DEFAULT_PROFILE_CONSTANTS: PlayerProfile = {
   overall: 40,
   shotPowerLevel: 40,
@@ -23,11 +24,11 @@ export const DEFAULT_PROFILE_CONSTANTS: PlayerProfile = {
 };
 
 export function getSeasonRewardForRank(rank: number): number {
-  if (rank === 1) return 300;
-  if (rank === 2) return 220;
-  if (rank === 3) return 160;
-  if (rank <= 6) return 100;
-  return 50;
+  if (rank === 1) return 300_000;
+  if (rank === 2) return 220_000;
+  if (rank === 3) return 160_000;
+  if (rank <= 6) return 100_000;
+  return 50_000;
 }
 
 export function getEffectiveOverall(profile: PlayerProfile): number {
@@ -44,23 +45,23 @@ export function getEffectiveOverall(profile: PlayerProfile): number {
 
 export function getShotUpgradeCost(level: number): number {
   if (level >= 99) return 0;
-  return Math.round(45 + (level - 40) * 14 + Math.pow(Math.max(0, level - 40), 1.35) * 2.5);
+  return Math.round((45 + (level - 40) * 14 + Math.pow(Math.max(0, level - 40), 1.35) * 2.5) * 1000);
 }
 
 export function getStaminaUpgradeCost(level: number): number {
   if (level >= 99) return 0;
-  return Math.round(40 + (level - 40) * 12 + Math.pow(Math.max(0, level - 40), 1.3) * 2.2);
+  return Math.round((40 + (level - 40) * 12 + Math.pow(Math.max(0, level - 40), 1.3) * 2.2) * 1000);
 }
 
 export function getFitnessRecoveryCost(fitness: number): number {
   const missing = Math.max(0, 100 - Math.round(fitness));
   if (missing <= 0) return 0;
-  return Math.max(15, Math.round(missing * 0.65));
+  return Math.max(15_000, Math.round(missing * 650));
 }
 
 export function getInjuryTreatmentCost(profile: PlayerProfile): number {
-  if (profile.injuryStatus === 'injured') return 45;
-  if (profile.injuryStatus === 'minor_strain') return 25;
+  if (profile.injuryStatus === 'injured') return 45_000;
+  if (profile.injuryStatus === 'minor_strain') return 25_000;
   return 0;
 }
 
@@ -142,12 +143,12 @@ export const WEEKLY_MISSIONS: MissionDef[] = [
   {
     id: 'wk-goals-5',
     scope: 'weekly',
-    titleAr: 'مهمة الأسبوع: هداف التدريب والبطولات',
+    titleAr: 'مهمة الأسبوع: هداف التدريب والدوري',
     titleEn: 'Weekly: Clinical Finisher',
     descAr: 'سجّل 5 أهداف هذا الأسبوع في أي وضع لعب',
     descEn: 'Score 5 goals this week across any mode',
     target: 5,
-    reward: 90,
+    reward: 90_000,
     metric: 'weekly_goals',
   },
   {
@@ -158,7 +159,7 @@ export const WEEKLY_MISSIONS: MissionDef[] = [
     descAr: 'تصدَّ لـ 3 ركلات هذا الأسبوع',
     descEn: 'Make 3 saves this week',
     target: 3,
-    reward: 85,
+    reward: 85_000,
     metric: 'weekly_saves',
   },
   {
@@ -169,7 +170,7 @@ export const WEEKLY_MISSIONS: MissionDef[] = [
     descAr: 'فُز في مباراتين هذا الأسبوع',
     descEn: 'Win 2 matches this week',
     target: 2,
-    reward: 110,
+    reward: 110_000,
     metric: 'weekly_wins',
   },
   {
@@ -180,7 +181,7 @@ export const WEEKLY_MISSIONS: MissionDef[] = [
     descAr: 'أكمل تحديين من الركلات الحرة أو التدريب',
     descEn: 'Win 2 Free Kick or Training challenges this week',
     target: 2,
-    reward: 120,
+    reward: 120_000,
     metric: 'weekly_challenges',
   },
 ];
@@ -194,7 +195,7 @@ export const SEASONAL_MISSIONS: MissionDef[] = [
     descAr: 'سجّل 15 هدفاً خلال الموسم الحالي',
     descEn: 'Score 15 goals during the current season',
     target: 15,
-    reward: 220,
+    reward: 220_000,
     metric: 'season_goals',
   },
   {
@@ -205,7 +206,7 @@ export const SEASONAL_MISSIONS: MissionDef[] = [
     descAr: 'تصدَّ لـ 10 ركلات خلال الموسم الحالي',
     descEn: 'Save 10 penalties during the current season',
     target: 10,
-    reward: 200,
+    reward: 200_000,
     metric: 'season_saves',
   },
   {
@@ -216,7 +217,7 @@ export const SEASONAL_MISSIONS: MissionDef[] = [
     descAr: 'حقق 6 انتصارات في الموسم الحالي',
     descEn: 'Achieve 6 match wins in the current season',
     target: 6,
-    reward: 250,
+    reward: 250_000,
     metric: 'season_wins',
   },
   {
@@ -225,9 +226,9 @@ export const SEASONAL_MISSIONS: MissionDef[] = [
     titleAr: 'مهمة الموسم: بطل كأس مصر',
     titleEn: 'Seasonal: Egypt Cup Champion',
     descAr: 'تُوج بلقب كأس مصر في الموسم',
-    descEn: 'Win the Egypt Cup knockout tournament',
+    descEn: 'Win the Egypt Cup knockout trophy',
     target: 1,
-    reward: 300,
+    reward: 300_000,
     metric: 'season_cup',
   },
 ];
@@ -687,8 +688,8 @@ export const EGYPTIAN_CLUBS: EgyptianClub[] = [
 export const KITS: KitOption[] = [
   {
     id: 'black-gold',
-    nameAr: 'طقم بينالتي سوكر',
-    nameEn: 'Penalty Soccer Kit',
+    nameAr: 'طقم Egyptian League Arena',
+    nameEn: 'Egyptian League Arena Kit',
     primary: '#11141b',
     secondary: '#d4af37',
     shorts: '#0a0c10',
@@ -715,7 +716,7 @@ export const BALLS: BallOption[] = [
     baseColor: '#f3d26b',
     panelColor: '#151821',
     accentColor: '#ffffff',
-    price: 150,
+    price: 150_000,
   },
   {
     id: 'emerald-pro',
@@ -724,7 +725,7 @@ export const BALLS: BallOption[] = [
     baseColor: '#ffffff',
     panelColor: '#0d6836',
     accentColor: '#d4af37',
-    price: 200,
+    price: 200_000,
   },
   {
     id: 'obsidian-pro',
@@ -733,7 +734,7 @@ export const BALLS: BallOption[] = [
     baseColor: '#1f2533',
     panelColor: '#d4af37',
     accentColor: '#f8fafc',
-    price: 300,
+    price: 300_000,
   },
 ];
 
@@ -744,7 +745,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'First Strike',
     descAr: 'سجّل أول هدف لك في ركلات الجزاء',
     descEn: 'Score your first penalty goal',
-    reward: 60,
+    reward: 60_000,
   },
   {
     id: 'sharpshooter-5',
@@ -752,23 +753,23 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: '5-Goal Finisher',
     descAr: 'سجّل 5 أهداف في مشوارك',
     descEn: 'Score 5 total penalty goals',
-    reward: 120,
+    reward: 120_000,
   },
   {
     id: 'hard-master',
     titleAr: 'قاهر الحراس (15 هدفاً)',
     titleEn: 'Clinical Scorer (15)',
-    descAr: 'سجّل 15 هدفاً إجمالياً في البطولة',
+    descAr: 'سجّل 15 هدفاً إجمالياً في الدوري',
     descEn: 'Score 15 total penalty goals',
-    reward: 250,
+    reward: 250_000,
   },
   {
     id: 'legend-scorer-35',
     titleAr: 'أسطورة الهدافين (35 هدفاً)',
     titleEn: 'Goal Legend (35)',
-    descAr: 'سجّل 35 هدفاً إجمالياً في البطولة',
+    descAr: 'سجّل 35 هدفاً إجمالياً في الدوري',
     descEn: 'Score 35 total penalty goals',
-    reward: 500,
+    reward: 500_000,
   },
   {
     id: 'first-save',
@@ -776,7 +777,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'First Save',
     descAr: 'تصدَّ لركلة جزاء واحدة بنجاح',
     descEn: 'Make your first penalty save',
-    reward: 60,
+    reward: 60_000,
   },
   {
     id: 'clean-gloves',
@@ -784,7 +785,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Golden Gloves (5)',
     descAr: 'تصدَّ لـ 5 ركلات جزاء بنجاح',
     descEn: 'Successfully save 5 opponent penalties',
-    reward: 140,
+    reward: 140_000,
   },
   {
     id: 'wall-15',
@@ -792,7 +793,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Iron Wall (15)',
     descAr: 'تصدَّ لـ 15 ركلة جزاء بنجاح',
     descEn: 'Successfully save 15 penalties',
-    reward: 320,
+    reward: 320_000,
   },
   {
     id: 'first-win',
@@ -800,7 +801,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'First Victory',
     descAr: 'فُز في أول مباراة ضربات ترجيح',
     descEn: 'Win your first shootout match',
-    reward: 80,
+    reward: 80_000,
   },
   {
     id: 'champion-win',
@@ -808,7 +809,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Match Winner (3)',
     descAr: 'فُز في 3 مباريات ضربات ترجيح',
     descEn: 'Win 3 penalty shootout matches',
-    reward: 180,
+    reward: 180_000,
   },
   {
     id: 'king-10-wins',
@@ -816,7 +817,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'League King (10 Wins)',
     descAr: 'فُز في 10 مباريات ضربات ترجيح',
     descEn: 'Win 10 penalty shootout matches',
-    reward: 420,
+    reward: 420_000,
   },
   {
     id: 'streak-3',
@@ -824,7 +825,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Hot Streak (3)',
     descAr: 'حقق سلسلة 3 أهداف أو تصديات متتالية في التحديات',
     descEn: 'Reach a streak of 3 goals or saves in Challenges',
-    reward: 100,
+    reward: 100_000,
   },
   {
     id: 'streak-5',
@@ -832,7 +833,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Unstoppable Streak (5)',
     descAr: 'حقق سلسلة 5 أهداف أو تصديات متتالية في التحديات',
     descEn: 'Reach a streak of 5 consecutive goals or saves',
-    reward: 220,
+    reward: 220_000,
   },
   {
     id: 'streak-10',
@@ -840,7 +841,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Chain Master (10)',
     descAr: 'حقق سلسلة 10 أهداف أو تصديات متتالية',
     descEn: 'Reach a streak of 10 consecutive goals or saves',
-    reward: 480,
+    reward: 480_000,
   },
   {
     id: 'ovr-65',
@@ -848,7 +849,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Rising Star (OVR 65)',
     descAr: 'ارفع طاقتك العامة إلى 65 أو أعلى',
     descEn: 'Reach Overall Rating 65 or higher',
-    reward: 260,
+    reward: 260_000,
   },
   {
     id: 'ovr-80',
@@ -856,7 +857,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Superstar (OVR 80)',
     descAr: 'ارفع طاقتك العامة إلى 80 أو أعلى',
     descEn: 'Reach Overall Rating 80 or higher',
-    reward: 500,
+    reward: 500_000,
   },
   {
     id: 'collector-2',
@@ -864,7 +865,7 @@ export const ACHIEVEMENTS: AchievementDef[] = [
     titleEn: 'Ball Collector',
     descAr: 'امتلك كرتين مختلفتين على الأقل في المتجر',
     descEn: 'Own at least 2 different match balls',
-    reward: 150,
+    reward: 150_000,
   },
 ];
 
@@ -876,19 +877,19 @@ export const TEXT = {
     navDailyAttempt: 'محاولات يومية',
     navMyTeam: 'فريقي',
     playDaily: 'محاولات يومية',
-    playDailyDesc: 'ركلة جزاء كل يوم (تتجدد 5:00 صباحاً) · هدف = +10 كوينز',
-    dailyAvailableBadge: 'متاح الآن · +10 كوينز',
+    playDailyDesc: 'ركلة جزاء كل يوم (تتجدد 5:00 صباحاً) · هدف = +10,000 كوينز',
+    dailyAvailableBadge: 'متاح الآن · +10,000 كوينز',
     dailyCompletedBadge: 'يتجدد 5:00 صباحاً',
     dailyCountdownPrefix: 'يتجدد الساعة 5:00 ص خلال',
-    dailyScoredMsg: 'رائع! سجّلت المحاولة اليومية وحصلت على +10 كوينز',
+    dailyScoredMsg: 'رائع! سجّلت المحاولة اليومية وحصلت على +10,000 كوينز',
     dailyMissedMsg: 'ضاعت محاولة اليوم (0 كوينز) — تتجدد الساعة 5:00 صباحاً!',
     dailyReplayBlocked: 'استنفدت محاولتك اليومية! تتجدد تلقائياً الساعة 5:00 صباحاً.',
-    navTournaments: 'البطولات',
-    tournamentsTitle: 'البطولات المصرية الرسمية',
-    tournamentsSubtitle: 'اختر البطولة التي تريد المنافسة على لقبها الآن',
-    sectionTournaments: 'البطولات المصرية',
+    dailyCycleTitle: 'مكافآت الـ 7 أيام',
+    dailyCycleClaimBtn: 'استلام المكافأة',
+    dailyCycleRefreshBtn: 'تحديث المكافآت',
+    dailyCycleStoppedMsg: 'اكتملت دورة الـ 7 أيام وتوقفت المكافآت — اضغط "تحديث المكافآت" لبدء دورة جديدة.',
     superCupTitle: 'كأس السوبر المصري',
-    superCupDesc: 'مواجهة نهائية كبرى من مباراة واحدة لحسم لقب السوبر المحلي (+300 كوينز)',
+    superCupDesc: 'مواجهة نهائية كبرى من مباراة واحدة لحسم لقب السوبر المحلي (+300,000 كوينز)',
     superCupBadge: 'كأس السوبر',
     superCupWonLabel: 'بطل السوبر المصري 🏆',
     superCupLostLabel: 'انتهت محاولة السوبر هذا الموسم',
@@ -954,9 +955,9 @@ export const TEXT = {
     timedTargetsTimerLabel: 'الوقت المتبقي',
     targetsHitLabel: 'الأهداف المصابة',
     freeKickLevelLabel: 'مستوى الركلة الحرة',
-    brand: 'بينالتي سوكر 2026 / 2027',
-    title: 'بينالتي سوكر 2026 / 2027',
-    subtitle: 'بطولة الدوري المصري الممتاز · 3D',
+    brand: 'Egyptian League Arena',
+    title: 'Egyptian League Arena',
+    subtitle: 'الدوري المصري الممتاز · 3D · النبراوي',
     tapToSkip: 'اضغط للمتابعة',
     playShootout: 'مباراة الدوري المصري',
     playShootoutDesc: 'دخلة استاد سينمائية · مكافآت وأهداف وتدرج طاقات',
@@ -1021,7 +1022,7 @@ export const TEXT = {
     installApp: 'تثبيت التطبيق',
     installIos: 'تثبيت على آيفون',
     rotateTitle: 'يرجى تدوير الهاتف أفقياً',
-    rotateDesc: 'صُممت لعبة بينالتي سوكر 2026 / 2027 للعمل بالوضع الأفقي الكامل 3D.',
+    rotateDesc: 'صُممت لعبة Egyptian League Arena للعمل بالوضع الأفقي الكامل 3D.',
     continueAnyway: 'المتابعة على أي حال',
     kits: 'الأندية والانتقالات',
     achievements: 'الإنجازات',
@@ -1054,14 +1055,14 @@ export const TEXT = {
     lostCol: 'خسر',
     gdCol: 'فارق',
     ptsCol: 'نقاط',
-    seasonRewardsInfo: 'جوائز الموسم: البطل +300 · الهداف +150 · أفضل تصدٍ +120 + صعود وهبوط!',
+    seasonRewardsInfo: 'جوائز الموسم: البطل +300,000 · الهداف +150,000 · أفضل تصدٍ +120,000 + صعود وهبوط!',
     seasonCompleteTitle: 'نهاية الموسم · جوائز وعروض انتقال!',
     yourFinalRank: 'مركزك النهائي',
     seasonRewardEarned: 'إجمالي جوائز الموسم',
     startNewSeason: 'ابدأ الموسم الجديد هنا',
     rankBadge: 'المركز',
     turnNowClub: 'الدور الآن على فريق',
-    back: 'رجوع',
+    back: 'العودة',
     settings: 'الإعدادات',
     languageLabel: 'اللغة',
     audioLabel: 'المؤثرات الصوتية',
@@ -1104,8 +1105,8 @@ export const TEXT = {
     transferMarketTitle: 'سوق الانتقالات · عروض نهاية الموسم',
     transferMarketHint: 'تفتح عروض الأندية الكبرى تلقائياً في نهاية الموسم حسب أرقامك وطاقتك',
     acceptOffer: 'قبول العرض والانتقال',
-    goldenBootAward: 'هداف الموسم (+150 عملة)',
-    bestSaveAward: 'أفضل تصدٍ في الموسم (+120 عملة)',
+    goldenBootAward: 'هداف الموسم (+150,000 عملة)',
+    bestSaveAward: 'أفضل تصدٍ في الموسم (+120,000 عملة)',
     lockedByTransfer: 'يتاح عبر سوق الانتقالات',
     maxedOut: 'الحد الأقصى',
     missionsTab: 'الإنجازات وخزنة الجوائز',
@@ -1141,6 +1142,11 @@ export const TEXT = {
     opponentLineup: 'تشكيلة الخصم',
     gkShort: 'حارس المرمى',
     musicVolumeLabel: 'مستوى صوت الموسيقى',
+    musicTrackLabel: 'الأغاني والموسيقى',
+    arabicSongLabel: 'أغنية عربية',
+    englishSongLabel: 'أغنية إنجليزية',
+    arabicSongTitle: 'مصر في القلب (عربي بموسيقى)',
+    englishSongTitle: 'Champions Arena (إنجليزي بموسيقى)',
     diveGoalHint: 'اضغط على أي زاوية بالمرمى أو الأزرار للارتماء',
     navigatingToPrefix: 'جاري نقلك إلى',
     sectionMatch: 'أرضية الملعب',
@@ -1170,13 +1176,12 @@ export const TEXT = {
     jerseyPromptConfirm: 'طباعة الاسم والبدء ⚽',
     startMatchBtn: 'ابدأ الماتش',
     navManagerMode: 'المدير الفني',
-    navTournamentsSmall: 'بطولات',
     tutorialOkNext: 'ماشي',
     championsCupTitle: 'بطولة النخبة المصرية المعتمدة',
-    championsCupDesc: 'بطولة الكبار المعتمدة للأندية المصرية بنظام خروج المغلوب (+400 كوينز)',
+    championsCupDesc: 'بطولة الكبار المعتمدة للأندية المصرية بنظام خروج المغلوب (+400,000 كوينز)',
     championsCupBadge: 'كأس النخبة',
     championsCupChampionLabel: 'بطل النخبة المصرية 🏆',
-    championsCupEliminatedLabel: 'خرجت من بطولة النخبة هذا الموسم',
+    championsCupEliminatedLabel: 'خرجت من النخبة هذا الموسم',
     weatherLabel: 'حالة الطقس',
     weatherClear: 'صافي 🌙',
     weatherCold: 'بارد ❄️',
@@ -1186,7 +1191,7 @@ export const TEXT = {
     weatherFoggy: 'ضبابي 🌫️',
     managerTransitionMsg: 'جاري نقلك إلى نمط المدير الفني...',
     managerTitle: 'غرفة المدير الفني · 11 ضد 11',
-    managerSubtitle: 'قيادة 10 + حارس + 5 بدلاء عبر 4 بطولات مصرية',
+    managerSubtitle: 'قيادة 10 + حارس + 5 بدلاء في الدوري المصري',
     managerBudgetLabel: 'ميزانية النادي',
     managerSpiritLabel: 'روح الفريق',
     managerConfidenceLabel: 'ثقة الإدارة',
@@ -1223,19 +1228,19 @@ export const TEXT = {
     navDailyAttempt: 'Daily Attempt',
     navMyTeam: 'My Team',
     playDaily: 'Daily Attempt',
-    playDailyDesc: '1 Penalty Kick Daily (Resets 5:00 AM) · Goal = +10 Coins',
-    dailyAvailableBadge: 'Available Now · +10 Coins',
+    playDailyDesc: '1 Penalty Kick Daily (Resets 5:00 AM) · Goal = +10,000 Coins',
+    dailyAvailableBadge: 'Available Now · +10,000 Coins',
     dailyCompletedBadge: 'Resets 5:00 AM',
     dailyCountdownPrefix: 'Resets at 5:00 AM in',
-    dailyScoredMsg: 'Goal! Daily Attempt scored (+10 Coins awarded)',
+    dailyScoredMsg: 'Goal! Daily Attempt scored (+10,000 Coins awarded)',
     dailyMissedMsg: 'Daily Attempt missed (0 Coins) — resets at 5:00 AM!',
     dailyReplayBlocked: 'Daily Attempt used! Automatically unlocks at 5:00 AM.',
-    navTournaments: 'Tournaments',
-    tournamentsTitle: 'Egyptian Official Tournaments',
-    tournamentsSubtitle: 'Choose which Egyptian competition to play now',
-    sectionTournaments: 'Egyptian Tournaments',
+    dailyCycleTitle: '7-Day Rewards',
+    dailyCycleClaimBtn: 'Claim Reward',
+    dailyCycleRefreshBtn: 'Refresh Rewards',
+    dailyCycleStoppedMsg: '7-day reward cycle completed — tap Refresh Rewards to start a new cycle.',
     superCupTitle: 'Egyptian Super Cup',
-    superCupDesc: 'Single-match Super Cup showdown for the silverware (+300 Coins)',
+    superCupDesc: 'Single-match Super Cup showdown for the silverware (+300,000 Coins)',
     superCupBadge: 'Super Cup',
     superCupWonLabel: 'Super Cup Champion 🏆',
     superCupLostLabel: 'Super Cup finished this season',
@@ -1301,9 +1306,9 @@ export const TEXT = {
     timedTargetsTimerLabel: 'Time Left',
     targetsHitLabel: 'Targets Hit',
     freeKickLevelLabel: 'Free Kick Level',
-    brand: 'Penalty Soccer 2026/2027',
-    title: 'Penalty Soccer 2026 / 2027',
-    subtitle: 'Egyptian Premier League · 3D',
+    brand: 'Egyptian League Arena',
+    title: 'Egyptian League Arena',
+    subtitle: 'Egyptian Premier League · 3D · El-Nabraawy',
     tapToSkip: 'Tap to continue',
     playShootout: 'Egyptian League Match',
     playShootoutDesc: '3D Stadium Intro · Dynamic Rating & Season Awards',
@@ -1368,7 +1373,7 @@ export const TEXT = {
     installApp: 'Install App',
     installIos: 'Install on iOS',
     rotateTitle: 'Rotate to Landscape',
-    rotateDesc: 'Penalty Soccer 2026/2027 is engineered for full-screen horizontal 3D play.',
+    rotateDesc: 'Egyptian League Arena is engineered for full-screen horizontal 3D play.',
     continueAnyway: 'Continue Anyway',
     kits: 'Transfers & Clubs',
     achievements: 'Achievements',
@@ -1401,7 +1406,7 @@ export const TEXT = {
     lostCol: 'L',
     gdCol: 'GD',
     ptsCol: 'PTS',
-    seasonRewardsInfo: 'Season Rewards: 1st +300 · Golden Boot +150 · Best Save +120 + Promotion/Relegation!',
+    seasonRewardsInfo: 'Season Rewards: 1st +300,000 · Golden Boot +150,000 · Best Save +120,000 + Promotion/Relegation!',
     seasonCompleteTitle: 'Season End · Awards & Transfer Offers!',
     yourFinalRank: 'Final Rank',
     seasonRewardEarned: 'Total Season Coins',
@@ -1451,8 +1456,8 @@ export const TEXT = {
     transferMarketTitle: 'Transfer Market · End-of-Season Offers',
     transferMarketHint: 'Bigger club offers arrive at season end based on your rating & stats',
     acceptOffer: 'Accept Offer & Join',
-    goldenBootAward: 'Season Top Scorer (+150 Coins)',
-    bestSaveAward: 'Save of the Season (+120 Coins)',
+    goldenBootAward: 'Season Top Scorer (+150,000 Coins)',
+    bestSaveAward: 'Save of the Season (+120,000 Coins)',
     lockedByTransfer: 'Transfer Market Only',
     maxedOut: 'Maxed',
     missionsTab: 'Missions & Trophy Vault',
@@ -1488,6 +1493,11 @@ export const TEXT = {
     opponentLineup: 'Opponent Lineup',
     gkShort: 'Goalkeeper',
     musicVolumeLabel: 'Music Volume',
+    musicTrackLabel: 'Songs & Music',
+    arabicSongLabel: 'Arabic Song',
+    englishSongLabel: 'English Song',
+    arabicSongTitle: 'Masr Fil Qalb (Arabic Song)',
+    englishSongTitle: 'Champions Arena (English Song)',
     diveGoalHint: 'Tap anywhere on the goal or corner pads to dive',
     navigatingToPrefix: 'Taking you to',
     sectionMatch: 'Match Stadium',
@@ -1517,10 +1527,9 @@ export const TEXT = {
     jerseyPromptConfirm: 'Print Name & Continue ⚽',
     startMatchBtn: 'Start Match',
     navManagerMode: 'Manager Mode',
-    navTournamentsSmall: 'Cups',
     tutorialOkNext: 'OK, Got It',
     championsCupTitle: 'Egyptian Elite Champions Cup',
-    championsCupDesc: 'Official accredited elite Egyptian knockout cup (+400 Coins)',
+    championsCupDesc: 'Official accredited elite Egyptian knockout cup (+400,000 Coins)',
     championsCupBadge: 'Elite Cup',
     championsCupChampionLabel: 'Elite Champions Winner 🏆',
     championsCupEliminatedLabel: 'Eliminated from Elite Cup',
@@ -1533,7 +1542,7 @@ export const TEXT = {
     weatherFoggy: 'Foggy 🌫️',
     managerTransitionMsg: 'Taking you to Manager Mode...',
     managerTitle: 'Manager Dugout · 11v11',
-    managerSubtitle: 'Lead 10 + GK + 5 Subs across 4 Egyptian Competitions',
+    managerSubtitle: 'Lead 10 + GK + 5 Subs in the Egyptian League',
     managerBudgetLabel: 'Club Budget',
     managerSpiritLabel: 'Team Spirit',
     managerConfidenceLabel: 'Board Confidence',

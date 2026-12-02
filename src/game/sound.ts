@@ -14,6 +14,7 @@ class SoundEngine {
   private themeRunning = false;
   private nextStepTime = 0;
   private currentStep = 0;
+  private musicTrack: 'arabic' | 'english' = 'arabic';
   private ambienceMode: 'menu' | 'match' = 'menu';
   private commentaryEnabled = false;
 
@@ -24,7 +25,7 @@ class SoundEngine {
   public setMuted(muted: boolean) {
     this.muted = muted;
     if (this.ambienceGain && this.ctx) {
-      const target = muted ? 0 : this.ambienceMode === 'menu' ? 0.068 : 0.11;
+      const target = muted ? 0 : this.ambienceMode === 'menu' ? 0 : 0.028;
       this.ambienceGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.1);
     }
     this.updateThemeGain();
@@ -50,6 +51,19 @@ class SoundEngine {
 
   public getMusicVolume(): number {
     return this.musicVolume;
+  }
+
+  public setMusicTrack(track: 'arabic' | 'english') {
+    if (this.musicTrack === track) return;
+    this.musicTrack = track;
+    this.currentStep = 0;
+    if (this.ctx && this.themeRunning) {
+      this.nextStepTime = this.ctx.currentTime + 0.05;
+    }
+  }
+
+  public getMusicTrack(): 'arabic' | 'english' {
+    return this.musicTrack;
   }
 
   public setThemeDucking(ducked: boolean) {
@@ -135,12 +149,11 @@ class SoundEngine {
     this.themeRunning = true;
     this.nextStepTime = ctx.currentTime + 0.06;
 
-    // Uplifting yet smooth 104 BPM 16th-note pulse (~0.144s per step)
-    const stepDuration = 60 / 104 / 4;
-
+    // Dynamic tempo: Arabic groove 102 BPM, English arena pop 114 BPM
     this.themeTimerId = window.setInterval(() => {
       if (!this.ctx || !this.themeRunning) return;
       if (this.ctx.state !== 'running') return;
+      const stepDuration = this.musicTrack === 'english' ? 60 / 114 / 4 : 60 / 102 / 4;
 
       while (this.nextStepTime < this.ctx.currentTime + 0.22) {
         if (!this.muted && this.musicEnabled && this.musicVolume > 0.005) {
@@ -167,51 +180,192 @@ class SoundEngine {
 
     const barStep = step % 16;
 
-    // 1. Soft Warm Stadium Heartbeat Kick + Gentle Brushed Pulse (energetic without harsh snap)
-    const isKick = barStep === 0 || barStep === 6 || barStep === 8 || (barStep === 14 && step % 32 >= 16);
-    if (isKick) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(barStep === 0 ? 104 : 88, time);
-      osc.frequency.exponentialRampToValueAtTime(42, time + 0.14);
+    if (this.musicTrack === 'english') {
+      // === ENGLISH STADIUM POP ANTHEM ("Champions Arena") ===
+      // 1. Punchy 4-on-the-floor Stadium Kick + Snappy Pop Clap
+      if (barStep % 4 === 0) {
+        const kick = ctx.createOscillator();
+        const kGain = ctx.createGain();
+        kick.type = 'sine';
+        kick.frequency.setValueAtTime(118, time);
+        kick.frequency.exponentialRampToValueAtTime(44, time + 0.13);
+        kGain.gain.setValueAtTime(0.34, time);
+        kGain.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
+        kick.connect(kGain);
+        kGain.connect(out);
+        kick.start(time);
+        kick.stop(time + 0.17);
+      }
+      if (barStep === 4 || barStep === 12) {
+        const snap = ctx.createOscillator();
+        const sGain = ctx.createGain();
+        snap.type = 'triangle';
+        snap.frequency.setValueAtTime(720, time);
+        snap.frequency.exponentialRampToValueAtTime(220, time + 0.065);
+        sGain.gain.setValueAtTime(0.08, time);
+        sGain.gain.exponentialRampToValueAtTime(0.001, time + 0.07);
+        snap.connect(sGain);
+        sGain.connect(out);
+        snap.start(time);
+        snap.stop(time + 0.08);
+      }
 
-      gain.gain.setValueAtTime(barStep === 0 ? 0.36 : 0.24, time);
-      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
+      // 2. Uplifting Pop Arena Chords (F#m -> D -> A -> E)
+      const engChords: Record<number, number[]> = {
+        0: [185.0, 220.0, 277.18, 369.99],
+        16: [146.83, 220.0, 293.66, 369.99],
+        32: [220.0, 277.18, 329.63, 440.0],
+        48: [164.81, 207.65, 246.94, 329.63],
+      };
+      const engChord = engChords[step];
+      if (engChord) {
+        const dur = stepDur * 15.5;
+        engChord.forEach((f) => {
+          const osc = ctx.createOscillator();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, time);
+          const lp = ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(1120, time);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, time);
+          g.gain.linearRampToValueAtTime(0.055, time + 0.16);
+          g.gain.exponentialRampToValueAtTime(0.001, time + dur);
+          osc.connect(lp);
+          lp.connect(g);
+          g.connect(out);
+          osc.start(time);
+          osc.stop(time + dur + 0.03);
+        });
+      }
 
-      osc.connect(gain);
-      gain.connect(out);
-      osc.start(time);
-      osc.stop(time + 0.19);
+      // 3. Expressive English Vocal-Formant Chorus Melody
+      const engLead: Record<number, [number, number]> = {
+        0: [440.0, 3],
+        3: [493.88, 3],
+        6: [554.37, 4],
+        10: [659.25, 3],
+        13: [554.37, 3],
+        16: [493.88, 3],
+        19: [554.37, 3],
+        22: [739.99, 4],
+        26: [659.25, 4],
+        32: [554.37, 3],
+        35: [659.25, 3],
+        38: [880.0, 4],
+        42: [739.99, 3],
+        45: [659.25, 3],
+        48: [587.33, 3],
+        51: [659.25, 3],
+        54: [554.37, 4],
+        58: [493.88, 3],
+        61: [440.0, 3],
+      };
+      const note = engLead[step];
+      if (note) {
+        const [freq, steps] = note;
+        const dur = steps * stepDur * 1.15;
+        const vOsc = ctx.createOscillator();
+        const shimmer = ctx.createOscillator();
+        vOsc.type = 'sawtooth';
+        shimmer.type = 'sine';
+        vOsc.frequency.setValueAtTime(freq, time);
+        shimmer.frequency.setValueAtTime(freq, time);
+
+        // Warm singing vowel formant filter
+        const formant = ctx.createBiquadFilter();
+        formant.type = 'bandpass';
+        formant.frequency.setValueAtTime(920, time);
+        formant.frequency.linearRampToValueAtTime(1240, time + dur * 0.6);
+        formant.Q.value = 1.65;
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, time);
+        g.gain.linearRampToValueAtTime(0.16, time + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, time + dur);
+
+        const sG = ctx.createGain();
+        sG.gain.setValueAtTime(0.001, time);
+        sG.gain.linearRampToValueAtTime(0.08, time + 0.025);
+        sG.gain.exponentialRampToValueAtTime(0.001, time + dur);
+
+        vOsc.connect(formant);
+        formant.connect(g);
+        g.connect(out);
+        shimmer.connect(sG);
+        sG.connect(out);
+
+        vOsc.start(time);
+        shimmer.start(time);
+        vOsc.stop(time + dur + 0.03);
+        shimmer.stop(time + dur + 0.03);
+      }
+
+      // 4. Driving English Synth Bass
+      const engBass: Record<number, number> = {
+        0: 92.5,
+        8: 92.5,
+        16: 73.42,
+        24: 73.42,
+        32: 110.0,
+        40: 110.0,
+        48: 82.41,
+        56: 82.41,
+      };
+      const bf = engBass[step];
+      if (bf) {
+        const bOsc = ctx.createOscillator();
+        const bG = ctx.createGain();
+        bOsc.type = 'triangle';
+        bOsc.frequency.setValueAtTime(bf, time);
+        bG.gain.setValueAtTime(0.001, time);
+        bG.gain.linearRampToValueAtTime(0.19, time + 0.03);
+        bG.gain.exponentialRampToValueAtTime(0.001, time + stepDur * 7.5);
+        bOsc.connect(bG);
+        bG.connect(out);
+        bOsc.start(time);
+        bOsc.stop(time + stepDur * 7.8);
+      }
+      return;
     }
 
-    if ((barStep === 4 || barStep === 12 || barStep === 2 || barStep === 10) && this.noiseBuffer) {
-      const shaker = ctx.createBufferSource();
-      shaker.buffer = this.noiseBuffer;
-
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      const isBackbeat = barStep === 4 || barStep === 12;
-      filter.frequency.setValueAtTime(isBackbeat ? 1900 : 2800, time);
-      filter.Q.value = isBackbeat ? 1.4 : 2.6;
-
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(isBackbeat ? 0.095 : 0.045, time);
-      gain.gain.exponentialRampToValueAtTime(0.001, time + (isBackbeat ? 0.08 : 0.045));
-
-      shaker.connect(filter);
-      filter.connect(gain);
-      gain.connect(out);
-      shaker.start(time);
-      shaker.stop(time + 0.09);
+    // === ARABIC SONG & MUSIC ("مصر في القلب" - Maqam Hijaz + Tabla Groove) ===
+    // 1. Authentic Tabla/Doumbek Dum & Tak Pattern (zero white-noise static)
+    const isDum = barStep === 0 || barStep === 6 || barStep === 10;
+    const isTak = barStep === 4 || barStep === 8 || barStep === 12 || barStep === 14;
+    if (isDum) {
+      const dum = ctx.createOscillator();
+      const dGain = ctx.createGain();
+      dum.type = 'sine';
+      dum.frequency.setValueAtTime(barStep === 0 ? 106 : 92, time);
+      dum.frequency.exponentialRampToValueAtTime(46, time + 0.15);
+      dGain.gain.setValueAtTime(barStep === 0 ? 0.36 : 0.24, time);
+      dGain.gain.exponentialRampToValueAtTime(0.001, time + 0.19);
+      dum.connect(dGain);
+      dGain.connect(out);
+      dum.start(time);
+      dum.stop(time + 0.2);
+    }
+    if (isTak) {
+      const tak = ctx.createOscillator();
+      const tGain = ctx.createGain();
+      tak.type = 'triangle';
+      tak.frequency.setValueAtTime(barStep === 4 || barStep === 12 ? 620 : 510, time);
+      tak.frequency.exponentialRampToValueAtTime(240, time + 0.055);
+      tGain.gain.setValueAtTime(barStep === 4 || barStep === 12 ? 0.085 : 0.045, time);
+      tGain.gain.exponentialRampToValueAtTime(0.001, time + 0.065);
+      tak.connect(tGain);
+      tGain.connect(out);
+      tak.start(time);
+      tak.stop(time + 0.07);
     }
 
-    // 2. Warm Atmospheric Football Pad Chords every bar (Dm9 -> Bbmaj7 -> Gm7 -> A7sus4)
+    // 2. Warm Arabic Oriental Strings Pad (Hijaz on D: D - Eb - Gm - A)
     const chordMap: Record<number, number[]> = {
-      0: [146.83, 220.0, 261.63, 329.63], // Dm9 (calm emotional uplift)
-      16: [116.54, 174.61, 220.0, 293.66], // Bbmaj7 (heroic wide stadium horizon)
-      32: [196.0, 233.08, 293.66, 349.23], // Gm7 (forward drive)
-      48: [164.81, 220.0, 293.66, 329.63], // Asus4/A7 (inspiring resolve)
+      0: [146.83, 220.0, 293.66, 369.99],
+      16: [155.56, 233.08, 293.66, 392.0],
+      32: [196.0, 233.08, 293.66, 392.0],
+      48: [164.81, 220.0, 277.18, 329.63],
     };
     const chord = chordMap[step];
     if (chord) {
@@ -223,12 +377,12 @@ class SoundEngine {
 
         const lp = ctx.createBiquadFilter();
         lp.type = 'lowpass';
-        lp.frequency.setValueAtTime(780, time);
+        lp.frequency.setValueAtTime(840, time);
 
         const pGain = ctx.createGain();
         pGain.gain.setValueAtTime(0.001, time);
-        pGain.gain.linearRampToValueAtTime(0.068, time + 0.28);
-        pGain.gain.setValueAtTime(0.055, time + chordDur * 0.65);
+        pGain.gain.linearRampToValueAtTime(0.062, time + 0.24);
+        pGain.gain.setValueAtTime(0.05, time + chordDur * 0.65);
         pGain.gain.exponentialRampToValueAtTime(0.001, time + chordDur);
 
         pOsc.connect(lp);
@@ -239,79 +393,81 @@ class SoundEngine {
       });
     }
 
-    // 3. Smooth Inspiring Pluck Motif (mellow sine + warm triangle octave, gentle on ears)
-    const motifMap: Record<number, [number, number]> = {
-      0: [293.66, 3],
-      3: [349.23, 3],
-      6: [440.0, 4],
-      10: [392.0, 2],
-      12: [349.23, 4],
-      16: [293.66, 3],
-      19: [349.23, 3],
-      22: [466.16, 4],
-      26: [440.0, 2],
-      28: [392.0, 4],
-      32: [349.23, 3],
-      35: [392.0, 3],
-      38: [440.0, 3],
-      41: [523.25, 3],
-      44: [440.0, 4],
-      48: [392.0, 3],
-      51: [440.0, 3],
-      54: [392.0, 3],
-      57: [349.23, 3],
-      60: [329.63, 4],
+    // 3. Expressive Arabic Singing Vocal-Formant Lead + Oud Pluck in Maqam Hijaz
+    const hijazVocal: Record<number, [number, number]> = {
+      0: [293.66, 3], // D4
+      3: [311.13, 3], // Eb4
+      6: [369.99, 4], // F#4
+      10: [392.0, 3], // G4
+      13: [369.99, 3], // F#4
+      16: [440.0, 3], // A4
+      19: [466.16, 3], // Bb4
+      22: [440.0, 4], // A4
+      26: [392.0, 3], // G4
+      29: [369.99, 3], // F#4
+      32: [392.0, 3], // G4
+      35: [440.0, 3], // A4
+      38: [523.25, 3], // C5
+      41: [466.16, 3], // Bb4
+      44: [440.0, 4], // A4
+      48: [392.0, 3], // G4
+      51: [369.99, 3], // F#4
+      54: [311.13, 3], // Eb4
+      57: [293.66, 4], // D4
+      61: [369.99, 3], // F#4 resolve
     };
 
-    const note = motifMap[step];
+    const note = hijazVocal[step];
     if (note) {
       const [freq, durSteps] = note;
-      const dur = durSteps * stepDur * 1.1;
+      const dur = durSteps * stepDur * 1.15;
 
-      const osc1 = ctx.createOscillator();
-      const osc2 = ctx.createOscillator();
-      osc1.type = 'sine';
-      osc2.type = 'triangle';
-      osc1.frequency.setValueAtTime(freq, time);
-      osc2.frequency.setValueAtTime(freq * 2, time);
+      const vOsc = ctx.createOscillator();
+      const oudOsc = ctx.createOscillator();
+      vOsc.type = 'sawtooth';
+      oudOsc.type = 'triangle';
+      vOsc.frequency.setValueAtTime(freq, time);
+      oudOsc.frequency.setValueAtTime(freq * 2, time);
 
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(1450, time);
-      lp.frequency.exponentialRampToValueAtTime(620, time + dur);
+      // Expressive vocal vowel formant filter
+      const formant = ctx.createBiquadFilter();
+      formant.type = 'bandpass';
+      formant.frequency.setValueAtTime(760, time);
+      formant.frequency.linearRampToValueAtTime(1080, time + dur * 0.65);
+      formant.Q.value = 1.8;
 
       const g1 = ctx.createGain();
       g1.gain.setValueAtTime(0.001, time);
-      g1.gain.linearRampToValueAtTime(0.14, time + 0.02);
+      g1.gain.linearRampToValueAtTime(0.17, time + 0.03);
       g1.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
       const g2 = ctx.createGain();
       g2.gain.setValueAtTime(0.001, time);
-      g2.gain.linearRampToValueAtTime(0.04, time + 0.015);
-      g2.gain.exponentialRampToValueAtTime(0.001, time + dur * 0.55);
+      g2.gain.linearRampToValueAtTime(0.045, time + 0.015);
+      g2.gain.exponentialRampToValueAtTime(0.001, time + dur * 0.52);
 
-      osc1.connect(lp);
-      osc2.connect(g2);
-      g2.connect(lp);
-      lp.connect(g1);
+      vOsc.connect(formant);
+      formant.connect(g1);
       g1.connect(out);
+      oudOsc.connect(g2);
+      g2.connect(out);
 
-      osc1.start(time);
-      osc2.start(time);
-      osc1.stop(time + dur + 0.03);
-      osc2.stop(time + dur + 0.03);
+      vOsc.start(time);
+      oudOsc.start(time);
+      vOsc.stop(time + dur + 0.03);
+      oudOsc.stop(time + dur + 0.03);
     }
 
-    // 4. Warm Rolling Bass Anchor
+    // 4. Warm Oriental Bass Anchor
     const bassMap: Record<number, number> = {
       0: 73.42, // D2
       8: 73.42,
-      16: 58.27, // Bb1
-      24: 58.27,
+      16: 77.78, // Eb2
+      24: 77.78,
       32: 98.0, // G2
       40: 98.0,
-      48: 82.41, // E2
-      56: 110.0, // A2
+      48: 110.0, // A2
+      56: 73.42, // D2
     };
     const bassFreq = bassMap[step];
     if (bassFreq) {
@@ -334,7 +490,7 @@ class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.noiseBuffer) return;
 
-    const targetGain = this.muted ? 0 : mode === 'menu' ? 0.072 : 0.115;
+    const targetGain = this.muted ? 0 : mode === 'menu' ? 0 : 0.028;
     if (this.ambienceSource && this.ambienceGain) {
       this.ambienceGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.2);
       return;
@@ -345,9 +501,9 @@ class SoundEngine {
     src.loop = true;
 
     const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 680;
-    filter.Q.value = 0.58;
+    filter.type = 'lowpass';
+    filter.frequency.value = 320;
+    filter.Q.value = 0.5;
 
     const gain = ctx.createGain();
     gain.gain.value = targetGain;
@@ -761,15 +917,15 @@ class SoundEngine {
     const now = ctx.currentTime;
 
     if (this.ambienceGain) {
-      const base = this.ambienceMode === 'menu' ? 0.072 : 0.115;
+      const base = this.ambienceMode === 'menu' ? 0 : 0.028;
       const peak =
         kind === 'goal'
-          ? 0.25
+          ? 0.09
           : kind === 'save'
-          ? 0.2
+          ? 0.07
           : kind === 'miss'
-          ? 0.17
-          : 0.15;
+          ? 0.06
+          : 0.05;
       const hold = kind === 'goal' ? 2.5 : 1.7;
       this.ambienceGain.gain.cancelScheduledValues(now);
       this.ambienceGain.gain.setTargetAtTime(peak, now, 0.1);

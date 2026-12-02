@@ -18,7 +18,6 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 import { SeasonPodiumModal } from './components/SeasonPodiumModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { SplashScreen } from './components/SplashScreen';
-import { TournamentsModal } from './components/TournamentsModal';
 import { TransferCeremonyModal } from './components/TransferCeremonyModal';
 import {
   ACHIEVEMENTS,
@@ -56,6 +55,7 @@ import {
   advanceSuperCupMatch,
   claimAchievementReward,
   claimAllAchievementRewards,
+  claimDailySevenDayReward,
   claimSeasonalMission,
   claimWeeklyMission,
   createInitialLeagueState,
@@ -64,6 +64,7 @@ import {
   isDailyAttemptUsedToday,
   loadSaveData,
   recordDailyAttempt,
+  refreshDailySevenDayCycle,
   verifyLiveStorageTamper,
   writeSaveData,
 } from './utils/storage';
@@ -93,12 +94,12 @@ export default function App() {
   const [toastAchId, setToastAchId] = useState<string | null>(null);
   const [dailyBlockedToast, setDailyBlockedToast] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
-  const [showTournaments, setShowTournaments] = useState(false);
   const [showManagerMode, setShowManagerMode] = useState(false);
   const [managerBlackFade, setManagerBlackFade] = useState<'idle' | 'out' | 'in'>('idle');
   const [showNamePrompt, setShowNamePrompt] = useState(false);
   const [pendingMatchMode, setPendingMatchMode] = useState<GameMode | null>(null);
   const [soloBlackFade, setSoloBlackFade] = useState(false);
+  const [menuRevealFade, setMenuRevealFade] = useState(false);
   const [transitionLabel, setTransitionLabel] = useState<string | null>(null);
 
   const transitionShowTimerRef = useRef<number | null>(null);
@@ -213,9 +214,10 @@ export default function App() {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
     soundEngine.setMuted(Boolean(saveData.banRecord) || saveData.muted);
+    soundEngine.setMusicTrack(saveData.musicTrack || 'arabic');
     soundEngine.setMusicEnabled(saveData.musicEnabled !== false);
     soundEngine.setMusicVolume(saveData.musicVolume ?? 0.55);
-  }, [lang, saveData.muted, saveData.musicEnabled, saveData.musicVolume, saveData.banRecord]);
+  }, [lang, saveData.muted, saveData.musicEnabled, saveData.musicVolume, saveData.musicTrack, saveData.banRecord]);
 
   // Attempt fullscreen + landscape lock and start official Egyptian cheering anthem + crowd cheer on launch/first interaction
   useEffect(() => {
@@ -326,6 +328,23 @@ export default function App() {
       return { ...prev, musicEnabled: nextMusic };
     });
   }, [updateSave]);
+
+  const handleChangeMusicTrack = useCallback(
+    (track: 'arabic' | 'english') => {
+      soundEngine.unlock();
+      soundEngine.setMusicTrack(track);
+      soundEngine.setMusicEnabled(true);
+      if (!saveData.muted) {
+        soundEngine.startOfficialTheme();
+      }
+      updateSave((prev) => ({
+        ...prev,
+        musicTrack: track,
+        musicEnabled: true,
+      }));
+    },
+    [saveData.muted, updateSave]
+  );
 
   const handleChangeMusicVolume = useCallback(
     (volume: number) => {
@@ -496,7 +515,6 @@ export default function App() {
     }
     setShowLocker(false);
     setShowFreeKickModal(false);
-    setShowTournaments(false);
     setTransitionLabel(lang === 'ar' ? 'المدير الفني' : 'Manager Mode');
     setManagerBlackFade('out');
     managerTransitionTimerRef.current = window.setTimeout(() => {
@@ -570,6 +588,16 @@ export default function App() {
     },
     [updateSave]
   );
+
+  const handleClaimDailySevenDay = useCallback(() => {
+    soundEngine.playCoin();
+    updateSave((prev) => claimDailySevenDayReward(prev));
+  }, [updateSave]);
+
+  const handleRefreshDailySevenDay = useCallback(() => {
+    soundEngine.playClick();
+    updateSave((prev) => refreshDailySevenDayCycle(prev));
+  }, [updateSave]);
 
   const handleCompleteTutorial = useCallback(() => {
     setShowTutorial(false);
@@ -676,10 +704,10 @@ export default function App() {
       saveQuality: number,
       matchSummary?: MatchSummaryPayload
     ): number => {
-      // Exact rule for Daily Attempt: 1 kick -> Goal = +10 Coins, Miss = 0 Coins
+      // Exact rule for Daily Attempt: 1 kick -> Goal = +10,000 Coins, Miss = 0 Coins
       if (activeMode === 'daily' || matchSummary?.mode === 'daily') {
         const scored = outcome === 'goal';
-        const dailyCoins = scored ? 10 : 0;
+        const dailyCoins = scored ? 10_000 : 0;
         setSaveData((prev) => {
           const withDaily = recordDailyAttempt(prev, scored);
           const next: SaveData = {
@@ -709,11 +737,11 @@ export default function App() {
       let earned = 0;
 
       if (role === 'shoot' && outcome === 'goal') {
-        earned += Math.round(15 * clubMult);
+        earned += Math.round(15_000 * clubMult);
       } else if (role === 'save' && outcome === 'saved') {
-        earned += Math.round(20 * clubMult);
+        earned += Math.round(20_000 * clubMult);
       } else if (role === 'save' && outcome !== 'goal') {
-        earned += 5;
+        earned += 5_000;
       }
 
       if (matchEnded) {
@@ -725,9 +753,9 @@ export default function App() {
         earned +=
           winner === 'player'
             ? isChallengeMode
-              ? 40
+              ? 40_000
               : WIN_MATCH_BONUS_COINS
-            : 10;
+            : 10_000;
       }
 
       setSaveData((prev) => {
@@ -819,7 +847,7 @@ export default function App() {
             );
             nextLeague = cupRes.nextLeague;
             if (cupRes.wonCupTitle) {
-              seasonBonusCoins += 200;
+              seasonBonusCoins += 200_000;
               nextChallengeStats.cupTitles =
                 (nextChallengeStats.cupTitles ?? 0) + 1;
               newTrophies.push({
@@ -839,7 +867,7 @@ export default function App() {
             );
             nextLeague = superRes.nextLeague;
             if (superRes.wonSuperCupTitle) {
-              seasonBonusCoins += 300;
+              seasonBonusCoins += 300_000;
               newTrophies.push({
                 id: `super-cup-s${prev.league.seasonNumber}`,
                 titleAr: `كأس السوبر المصري (الموسم ${prev.league.seasonNumber})`,
@@ -858,7 +886,7 @@ export default function App() {
             );
             nextLeague = lcRes.nextLeague;
             if (lcRes.wonLeagueCupTitle) {
-              seasonBonusCoins += 320;
+              seasonBonusCoins += 320_000;
               newTrophies.push({
                 id: `league-cup-s${prev.league.seasonNumber}`,
                 titleAr: `كأس الرابطة المصرية (الموسم ${prev.league.seasonNumber})`,
@@ -877,7 +905,7 @@ export default function App() {
             );
             nextLeague = chRes.nextLeague;
             if (chRes.wonChampionsCupTitle) {
-              seasonBonusCoins += 400;
+              seasonBonusCoins += 400_000;
               newTrophies.push({
                 id: `champions-cup-s${prev.league.seasonNumber}`,
                 titleAr: `بطولة النخبة المصرية (الموسم ${prev.league.seasonNumber})`,
@@ -1026,12 +1054,14 @@ export default function App() {
         <SplashScreen
           lang={lang}
           onFinish={() => {
+            setMenuRevealFade(true);
             setScreen('menu');
             if (!saveData.nameRegistered) {
               setShowNamePrompt(true);
             } else if (!saveData.tutorialSeen) {
               setShowTutorial(true);
             }
+            window.setTimeout(() => setMenuRevealFade(false), 80);
           }}
         />
       )}
@@ -1040,11 +1070,6 @@ export default function App() {
         <MainMenu
           saveData={saveData}
           onStartGame={(m) => handleStartGame(m)}
-          onOpenTournaments={() =>
-            navigateWithSmartFeedback(t.sectionTournaments, () => {
-              setShowTournaments(true);
-            })
-          }
           onOpenManagerMode={handleOpenManagerMode}
           onOpenLocker={() =>
             navigateWithSmartFeedback(t.sectionTeam, () => {
@@ -1070,6 +1095,8 @@ export default function App() {
             })
           }
           onStartDailyAttempt={() => handleStartGame('daily')}
+          onClaimDailySevenDay={handleClaimDailySevenDay}
+          onRefreshDailySevenDay={handleRefreshDailySevenDay}
           onOpenAchievements={() =>
             navigateWithSmartFeedback(t.sectionMissions, () => {
               setLockerTab('achievements');
@@ -1084,6 +1111,8 @@ export default function App() {
           onOpenTutorial={() => setShowTutorial(true)}
           onToggleLanguage={handleToggleLanguage}
           onToggleMute={handleToggleMute}
+          onToggleMusic={handleToggleMusic}
+          onChangeMusicTrack={handleChangeMusicTrack}
           onToggleFullscreen={handleToggleFullscreen}
         />
       )}
@@ -1152,19 +1181,6 @@ export default function App() {
         />
       )}
 
-      {!activeBan && (
-        <TournamentsModal
-          open={showTournaments}
-          onClose={() => setShowTournaments(false)}
-          saveData={saveData}
-          lang={lang}
-          onSelectTournament={(mode) => {
-            setShowTournaments(false);
-            handleStartGame(mode);
-          }}
-        />
-      )}
-
       {!activeBan && showManagerMode && (
         <ManagerModeView
           lang={lang}
@@ -1186,12 +1202,14 @@ export default function App() {
           lang={lang}
           muted={saveData.muted}
           musicEnabled={saveData.musicEnabled !== false}
+          musicTrack={saveData.musicTrack || 'arabic'}
           musicVolume={saveData.musicVolume ?? 0.55}
           registeredPlayerName={saveData.registeredPlayerName}
           onClose={() => setShowSettings(false)}
           onToggleLanguage={handleToggleLanguage}
           onToggleMute={handleToggleMute}
           onToggleMusic={handleToggleMusic}
+          onChangeMusicTrack={handleChangeMusicTrack}
           onChangeMusicVolume={handleChangeMusicVolume}
           onToggleFullscreen={handleToggleFullscreen}
           onUpdatePlayerName={handleUpdatePlayerName}
@@ -1225,6 +1243,15 @@ export default function App() {
         <div
           className={`pointer-events-none fixed inset-0 z-[135] bg-gradient-to-b from-black via-[#020409] to-black transition-opacity duration-300 ${
             soloBlackFade ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+
+      {/* Smooth Gradual Black Fade-In Into Main Menu After Center Circle Tap */}
+      {!activeBan && (
+        <div
+          className={`pointer-events-none fixed inset-0 z-[136] bg-black transition-opacity duration-600 ease-in-out ${
+            menuRevealFade ? 'opacity-100' : 'opacity-0'
           }`}
         />
       )}
@@ -1368,7 +1395,7 @@ export default function App() {
           </div>
           <div>
             <div className="text-xs font-extrabold text-[#f3d26b]">
-              {lang === 'ar' ? toastAch.titleAr : toastAch.titleEn} · +{toastAch.reward}
+              {lang === 'ar' ? toastAch.titleAr : toastAch.titleEn} · +{toastAch.reward.toLocaleString()}
             </div>
             <div className="text-[11px] text-emerald-300 font-bold">
               {t.missionReadyToast}

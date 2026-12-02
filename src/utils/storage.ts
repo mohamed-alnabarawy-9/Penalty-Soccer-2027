@@ -206,7 +206,7 @@ function generateTransferOffers(
 
   return picks.map((club) => ({
     clubId: club.id,
-    signingBonus: Math.round(40 + club.rating * 1.2),
+    signingBonus: Math.round((40 + club.rating * 1.2) * 1000),
     reasonAr:
       seasonGoals >= 12
         ? `مطلوب لخط الهجوم بعد تسجيل ${seasonGoals} هدفاً في الموسم`
@@ -507,9 +507,9 @@ export function advanceLeagueMatchday(
     const rank = idx >= 0 ? idx + 1 : sorted.length;
     const rankBonus = getSeasonRewardForRank(rank);
     const goldenBootWinner = seasonGoals >= 12;
-    const goldenBootBonus = goldenBootWinner ? 150 : 0;
+    const goldenBootBonus = goldenBootWinner ? 150_000 : 0;
     const bestSaveWinner = bestSaveScore >= 72 || seasonSaves >= 10;
-    const bestSaveBonus = bestSaveWinner ? 120 : 0;
+    const bestSaveBonus = bestSaveWinner ? 120_000 : 0;
 
     const promoted = divisionBefore === 2 && rank <= 2;
     const relegated = divisionBefore === 1 && rank >= 16;
@@ -608,7 +608,7 @@ export const DEFAULT_PROFILE: PlayerProfile = {
 };
 
 export const DEFAULT_SAVE: SaveData = {
-  coins: 120,
+  coins: 120_000,
   totalGoals: 0,
   totalSaves: 0,
   matchesWon: 0,
@@ -632,6 +632,12 @@ export const DEFAULT_SAVE: SaveData = {
   claimedWeeklyMissions: [],
   claimedSeasonalMissions: [],
   dailyAttempt: null,
+  dailyRewardCycle: {
+    dayIndex: 0,
+    lastClaimAt: null,
+    cycleCompleted: false,
+  },
+  thousandsUnifiedV1: true,
   freeKickLevel: 1,
   challengeStats: {
     crossbarHits: 0,
@@ -647,6 +653,7 @@ export const DEFAULT_SAVE: SaveData = {
   lastRatingDelta: 0,
   muted: false,
   musicEnabled: true,
+  musicTrack: 'arabic',
   musicVolume: 0.55,
   language: 'ar',
   difficulty: 'pro',
@@ -731,7 +738,7 @@ export function recordDailyAttempt(data: SaveData, scored: boolean): SaveData {
     return data;
   }
   const cycleKey = getDailyCycleDateKey(now);
-  const coinsAwarded = scored ? 10 : 0;
+  const coinsAwarded = scored ? 10_000 : 0;
   const next: SaveData = {
     ...data,
     coins: data.coins + coinsAwarded,
@@ -740,6 +747,54 @@ export function recordDailyAttempt(data: SaveData, scored: boolean): SaveData {
       scored,
       coinsAwarded,
       attemptedAt: now,
+    },
+  };
+  writeSaveData(next);
+  return next;
+}
+
+export const DAILY_SEVEN_DAY_AMOUNTS = [7000, 6000, 5000, 4000, 3000, 2000, 1000] as const;
+
+export function canClaimDailySevenDayReward(data: SaveData, now = Date.now()): boolean {
+  const cycle = data.dailyRewardCycle ?? { dayIndex: 0, lastClaimAt: null, cycleCompleted: false };
+  if (cycle.cycleCompleted || cycle.dayIndex >= 7) return false;
+  if (cycle.lastClaimAt === null) return true;
+  return cycle.lastClaimAt < getLatestFiveAmMs(now);
+}
+
+export function getNextDailySevenDayAmount(data: SaveData): number {
+  const cycle = data.dailyRewardCycle ?? { dayIndex: 0, lastClaimAt: null, cycleCompleted: false };
+  if (cycle.cycleCompleted || cycle.dayIndex >= 7) return 0;
+  return DAILY_SEVEN_DAY_AMOUNTS[Math.max(0, Math.min(6, cycle.dayIndex))] ?? 0;
+}
+
+export function claimDailySevenDayReward(data: SaveData): SaveData {
+  const now = Date.now();
+  if (!canClaimDailySevenDayReward(data, now)) return data;
+  const cycle = data.dailyRewardCycle ?? { dayIndex: 0, lastClaimAt: null, cycleCompleted: false };
+  const amount = DAILY_SEVEN_DAY_AMOUNTS[Math.max(0, Math.min(6, cycle.dayIndex))] ?? 1000;
+  const nextIdx = cycle.dayIndex + 1;
+  const completed = nextIdx >= 7;
+  const next: SaveData = {
+    ...data,
+    coins: data.coins + amount,
+    dailyRewardCycle: {
+      dayIndex: completed ? 7 : nextIdx,
+      lastClaimAt: now,
+      cycleCompleted: completed,
+    },
+  };
+  writeSaveData(next);
+  return next;
+}
+
+export function refreshDailySevenDayCycle(data: SaveData): SaveData {
+  const next: SaveData = {
+    ...data,
+    dailyRewardCycle: {
+      dayIndex: 0,
+      lastClaimAt: null,
+      cycleCompleted: false,
     },
   };
   writeSaveData(next);
@@ -1008,9 +1063,37 @@ export function loadSaveData(): SaveData {
 
     const sameWeek = parsed.weeklyPeriodKey === currentWeek;
 
+    const needsThousandsMigration = !parsed.thousandsUnifiedV1;
+    const scaleLegacy = (v: number | undefined, maxLegacy: number): number | undefined => {
+      if (typeof v !== 'number') return v;
+      return needsThousandsMigration && v <= maxLegacy ? Math.round(v * 1000) : v;
+    };
+
+    const migratedPendingReward = leagueData.pendingSeasonReward
+      ? {
+          ...leagueData.pendingSeasonReward,
+          coins: scaleLegacy(leagueData.pendingSeasonReward.coins, 2000) ?? leagueData.pendingSeasonReward.coins,
+          goldenBootBonus:
+            scaleLegacy(leagueData.pendingSeasonReward.goldenBootBonus, 500) ??
+            leagueData.pendingSeasonReward.goldenBootBonus,
+          bestSaveBonus:
+            scaleLegacy(leagueData.pendingSeasonReward.bestSaveBonus, 500) ??
+            leagueData.pendingSeasonReward.bestSaveBonus,
+        }
+      : null;
+
+    const migratedOffers = (leagueData.transferOffers || []).map((o) => ({
+      ...o,
+      signingBonus: scaleLegacy(o.signingBonus, 1000) ?? o.signingBonus,
+    }));
+
     const merged: SaveData = {
       ...DEFAULT_SAVE,
       ...parsed,
+      coins:
+        typeof parsed.coins === 'number'
+          ? scaleLegacy(parsed.coins, 500_000) ?? DEFAULT_SAVE.coins
+          : DEFAULT_SAVE.coins,
       unlockedClubs: Array.from(unlockedSet),
       selectedClubId,
       unlockedKits: Array.isArray(parsed.unlockedKits)
@@ -1045,8 +1128,22 @@ export function loadSaveData(): SaveData {
         : [],
       dailyAttempt:
         parsed.dailyAttempt && typeof parsed.dailyAttempt.date === 'string'
-          ? parsed.dailyAttempt
+          ? {
+              ...parsed.dailyAttempt,
+              coinsAwarded: scaleLegacy(parsed.dailyAttempt.coinsAwarded, 100) ?? 0,
+            }
           : null,
+      dailyRewardCycle: parsed.dailyRewardCycle
+        ? {
+            dayIndex: Math.max(0, Math.min(7, parsed.dailyRewardCycle.dayIndex ?? 0)),
+            lastClaimAt:
+              typeof parsed.dailyRewardCycle.lastClaimAt === 'number'
+                ? parsed.dailyRewardCycle.lastClaimAt
+                : null,
+            cycleCompleted: Boolean(parsed.dailyRewardCycle.cycleCompleted),
+          }
+        : { ...DEFAULT_SAVE.dailyRewardCycle! },
+      thousandsUnifiedV1: true,
       freeKickLevel:
         typeof parsed.freeKickLevel === 'number'
           ? Math.max(1, Math.min(6, parsed.freeKickLevel))
@@ -1069,6 +1166,10 @@ export function loadSaveData(): SaveData {
           : DEFAULT_SAVE.registeredPlayerName,
       lastRatingDelta:
         typeof parsed.lastRatingDelta === 'number' ? parsed.lastRatingDelta : 0,
+      musicTrack:
+        parsed.musicTrack === 'english' || parsed.musicTrack === 'arabic'
+          ? parsed.musicTrack
+          : DEFAULT_SAVE.musicTrack,
       musicVolume:
         typeof parsed.musicVolume === 'number'
           ? Math.max(0, Math.min(1, parsed.musicVolume))
@@ -1081,7 +1182,11 @@ export function loadSaveData(): SaveData {
         typeof parsed.tutorialSeen === 'boolean'
           ? parsed.tutorialSeen
           : DEFAULT_SAVE.tutorialSeen,
-      league: leagueData,
+      league: {
+        ...leagueData,
+        pendingSeasonReward: migratedPendingReward,
+        transferOffers: migratedOffers,
+      },
       managerCareer:
         parsed.managerCareer && typeof parsed.managerCareer.clubId === 'string'
           ? parsed.managerCareer
@@ -1100,19 +1205,22 @@ export function loadSaveData(): SaveData {
         );
         persistBanRecord(ban);
         merged.banRecord = ban;
-      } else if (
-        shadow &&
-        shadow.sig !== (parsed._integritySig || '') &&
-        (merged.coins - shadow.coins > 2000 ||
-          merged.playerProfile.overall - shadow.overall > 15)
-      ) {
-        const ban = createBanRecord(
-          'AC-SHADOW-JUMP',
-          'تم رصد قفزة غير مشروعة في العملات أو التقييم خارج سير اللعب.',
-          'Illegal coin/rating jump outside normal gameplay detected.'
-        );
-        persistBanRecord(ban);
-        merged.banRecord = ban;
+      } else if (shadow && shadow.sig !== (parsed._integritySig || '')) {
+        const comparableShadowCoins = needsThousandsMigration
+          ? shadow.coins * 1000
+          : shadow.coins;
+        if (
+          merged.coins - comparableShadowCoins > 2_000_000 ||
+          merged.playerProfile.overall - shadow.overall > 15
+        ) {
+          const ban = createBanRecord(
+            'AC-SHADOW-JUMP',
+            'تم رصد قفزة غير مشروعة في العملات أو التقييم خارج سير اللعب.',
+            'Illegal coin/rating jump outside normal gameplay detected.'
+          );
+          persistBanRecord(ban);
+          merged.banRecord = ban;
+        }
       }
     }
 

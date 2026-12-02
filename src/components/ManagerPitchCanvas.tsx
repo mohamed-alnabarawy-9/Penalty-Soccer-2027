@@ -2296,7 +2296,7 @@ export const ManagerPitchCanvas: React.FC<ManagerPitchProps> = ({
       />
 
       {/* Compact Drone Camera Controls */}
-      <div className="pointer-events-auto absolute top-2 end-2 flex items-center gap-1 rounded-xl border border-white/15 bg-black/75 p-1 backdrop-blur-sm">
+      <div className="pointer-events-auto absolute top-2 end-2 flex items-center gap-1 rounded-xl border border-white/15 bg-black/88 p-1">
         <span className="hidden items-center gap-1 px-1.5 text-[10px] font-black text-sky-300 sm:flex">
           <Radio className="h-3 w-3" />
           <span>{lang === 'ar' ? 'درون' : 'Drone'}</span>

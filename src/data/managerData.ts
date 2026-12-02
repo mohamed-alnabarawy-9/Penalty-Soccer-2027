@@ -580,8 +580,8 @@ export function getSearchableLeaguePlayers(
     const baseRating = Math.max(66, Math.min(86, club.rating - 2));
     roster.forEach((seed, idx) => {
       const rating = Math.max(66, Math.min(91, baseRating + seed.ovrOffset));
-      const askingPrice = Math.round(rating * 3.15 + (club.tier === 'elite' ? 25 : 0));
-      const desiredSalary = Math.max(25, Math.round(rating * 0.62));
+      const askingPrice = Math.round((rating * 3.15 + (club.tier === 'elite' ? 25 : 0)) * 1000);
+      const desiredSalary = Math.max(25_000, Math.round(rating * 620));
       list.push({
         id: `mkt-${club.id}-${idx}`,
         nameAr: seed.nameAr,
@@ -593,7 +593,7 @@ export function getSearchableLeaguePlayers(
         rating,
         askingPrice,
         desiredSalary,
-        currentWage: Math.max(18, Math.round(desiredSalary * 0.72)),
+        currentWage: Math.max(18_000, Math.round(desiredSalary * 0.72)),
         releaseClauseM: Math.max(4, Math.round((rating - 60) * 0.6)),
         personality: personalities[(idx + club.nameEn.length) % personalities.length],
       });
@@ -626,8 +626,8 @@ export const MANAGER_PRESS_CHOICES: ManagerPressChoice[] = [
   },
   {
     id: 'demand_more',
-    labelAr: 'لن أقبل بأقل من البطولات وعلى الجميع مضاعفة المجهود',
-    labelEn: 'Trophies are mandatory — everyone must double their effort',
+    labelAr: 'لن أقبل بأقل من القمة وعلى الجميع مضاعفة المجهود',
+    labelEn: 'Top honors are mandatory — everyone must double their effort',
     spiritDelta: -2,
     confidenceDelta: 8,
     replyAr: 'الإدارة أعجبت بصرامتك لكن بعض اللاعبين شعروا بضغط إضافي.',
@@ -643,9 +643,13 @@ export function buildSquadForClub(clubId: string): ManagerPlayer[] {
 
   const rawSquad: ManagerPlayer[] = seeds.map((tpl, idx): ManagerPlayer => {
     const rating = Math.max(64, Math.min(92, baseRating + tpl.ovrOffset));
-    const val = Math.round(rating * 3.4);
+    const val = Math.round(rating * 3.4) * 1000;
     const isStarter = idx < 11;
     const slotDef = FORMATION_SLOTS[idx] || FORMATION_SLOTS[0];
+    const aptitude = Math.min(
+      0.95,
+      Math.max(0.55, Number((0.62 + (tpl.ovrOffset + 3) * 0.04 + (idx % 3) * 0.03).toFixed(2)))
+    );
     return {
       id: `mgr-${club.id}-${idx}`,
       nameAr: tpl.nameAr,
@@ -671,6 +675,7 @@ export function buildSquadForClub(clubId: string): ManagerPlayer[] {
       starter: isStarter,
       kickTaker: idx >= 8 && idx <= 10,
       instruction: 'default',
+      aptitude,
       pendingQuestion: null,
     };
   });
@@ -694,9 +699,9 @@ export const STARTER_MANAGER_MAX_RATING = 68;
 export const MANAGER_INITIAL_OFFERS: ManagerInitialOffer[] = [
   {
     clubId: 'ghazl-mahalla',
-    offeredBudget: 440,
+    offeredBudget: 440_000,
     contractYears: 2,
-    salaryWeekly: 28000,
+    salaryWeekly: 28_000,
     objectiveAr: 'البقاء في الدوري الممتاز وبناء فريق شاب مقاتل',
     objectiveEn: 'Avoid relegation and build a gritty underdog squad',
     pitchAr: 'تحدي البداية من القاع مع جماهير المحلة المتعطشة للانتصارات',
@@ -704,9 +709,9 @@ export const MANAGER_INITIAL_OFFERS: ManagerInitialOffer[] = [
   },
   {
     clubId: 'el-gouna',
-    offeredBudget: 460,
+    offeredBudget: 460_000,
     contractYears: 2,
-    salaryWeekly: 30000,
+    salaryWeekly: 30_000,
     objectiveAr: 'ضمان البقاء مبكراً وتقديم كرة جماعية منظمة',
     objectiveEn: 'Secure survival early with disciplined team football',
     pitchAr: 'نادٍ طموح بميزانية محدودة يبحث عن مدرب يصنع الفارق بالتكتيك',
@@ -714,9 +719,9 @@ export const MANAGER_INITIAL_OFFERS: ManagerInitialOffer[] = [
   },
   {
     clubId: 'pharco',
-    offeredBudget: 480,
+    offeredBudget: 480_000,
     contractYears: 2,
-    salaryWeekly: 32000,
+    salaryWeekly: 32_000,
     objectiveAr: 'الابتعاد عن صراع الهبوط والوصول لوسط الجدول',
     objectiveEn: 'Climb away from relegation into comfortable mid-table',
     pitchAr: 'فرصة لإثبات قدراتك التدريبية مع نادٍ يبدأ من الصفر',
@@ -724,9 +729,9 @@ export const MANAGER_INITIAL_OFFERS: ManagerInitialOffer[] = [
   },
   {
     clubId: 'talaea-gaish',
-    offeredBudget: 490,
+    offeredBudget: 490_000,
     contractYears: 2,
-    salaryWeekly: 34000,
+    salaryWeekly: 34_000,
     objectiveAr: 'تحقيق مركز آمن والاعتماد على المرتدات السريعة',
     objectiveEn: 'Finish safely in mid-table using disciplined transitions',
     pitchAr: 'تشكيلة منضبطة بدنياً تنتظر توظيفك التكتيكي داخل الملعب',
@@ -734,9 +739,9 @@ export const MANAGER_INITIAL_OFFERS: ManagerInitialOffer[] = [
   },
   {
     clubId: 'haras-hodoud',
-    offeredBudget: 470,
+    offeredBudget: 470_000,
     contractYears: 2,
-    salaryWeekly: 33000,
+    salaryWeekly: 33_000,
     objectiveAr: 'خطف نقاط الكبار والبقاء بين أندية الممتاز',
     objectiveEn: 'Take points off big clubs and retain top-flight status',
     pitchAr: 'رحلة صعبة ومثيرة في الإسكندرية لإسقاط الأندية الكبرى',
@@ -744,9 +749,9 @@ export const MANAGER_INITIAL_OFFERS: ManagerInitialOffer[] = [
   },
   {
     clubId: 'national-bank',
-    offeredBudget: 510,
+    offeredBudget: 510_000,
     contractYears: 2,
-    salaryWeekly: 36000,
+    salaryWeekly: 36_000,
     objectiveAr: 'تثبيت الأقدام في منتصف الجدول قبل الصعود للأندية الكبرى',
     objectiveEn: 'Establish mid-table stability before earning bigger offers',
     pitchAr: 'نقطة انطلاق مثالية لمدرب صاعد يريد لفت أنظار الكبار',
@@ -766,7 +771,7 @@ export function createInitialManagerCareer(clubId: string): ManagerCareerState {
     seasonNumber: 1,
     matchday: 1,
     restDaysRemaining: 0,
-    budget: offer?.offeredBudget ?? 460,
+    budget: offer?.offeredBudget ?? 460_000,
     teamSpirit: 74,
     boardConfidence: 74,
     playStyle: 'balanced',
@@ -819,6 +824,9 @@ export function createInitialManagerCareer(clubId: string): ManagerCareerState {
     ],
     pendingClubOffer: null,
     signedMarketPlayerIds: [],
+    activeTraining: null,
+    seasonEndedOfferUnlocked: false,
+    thousandsUnifiedV1: true,
   };
 }
 
@@ -847,9 +855,9 @@ export function pickHarderClubOffer(
   return {
     id: `offer-${pick.id}-${Date.now()}`,
     clubId: pick.id,
-    difficultyLabelAr: `تحدي أعلى (قوة ${pick.rating}) · توقعات جماهيرية صعبة`,
-    difficultyLabelEn: `Harder Challenge (OVR ${pick.rating}) · High Board Pressure`,
-    budgetBonus: 350,
+    difficultyLabelAr: `عرض رسمي من ${pick.nameAr} (قوة ${pick.rating})`,
+    difficultyLabelEn: `Official Offer: ${pick.nameEn} (OVR ${pick.rating})`,
+    budgetBonus: 350_000,
     minConfidence: 78,
   };
 }

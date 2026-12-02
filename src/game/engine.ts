@@ -817,8 +817,8 @@ export class PenaltyEngine {
         subtext:
           this.texts.playDailyDesc ||
           (this.lang === 'ar'
-            ? 'ركلة جزاء واحدة كل يوم · تسجيل = +10 كوينز'
-            : '1 Penalty Today · Goal = +10 Coins'),
+            ? 'ركلة جزاء واحدة كل يوم · تسجيل = +10,000 كوينز'
+            : '1 Penalty Today · Goal = +10,000 Coins'),
         tone: 'gold',
       };
       this.emitHud();
@@ -2973,7 +2973,7 @@ export class PenaltyEngine {
     this.phase = 'match_over';
     if (winner === 'player') {
       this.winBonusAwarded =
-        this.mode === 'daily' ? 10 : WIN_MATCH_BONUS_COINS;
+        this.mode === 'daily' ? 10_000 : WIN_MATCH_BONUS_COINS;
       window.setTimeout(() => soundEngine.playCoin(), 240);
     }
     this.emitHud();

@@ -908,7 +908,7 @@ export const GameView: React.FC<GameViewProps> = ({
             <span className="text-white/25">·</span>
             <span className="flex items-center gap-1 text-[11px] font-bold text-[#f3d26b] tabular-nums">
               <Coins className="h-3 w-3 text-[#d4af37]" />
-              {saveData.coins}
+              {saveData.coins.toLocaleString()}
             </span>
             <span className="hidden text-white/25 md:inline">·</span>
             <span
@@ -1131,7 +1131,7 @@ export const GameView: React.FC<GameViewProps> = ({
                   {t.playDaily}
                 </span>
                 <span className="rounded bg-[#facc15]/20 px-1.5 py-0.5 text-[10px] font-black text-[#facc15]">
-                  +10 {t.coins}
+                  +10,000 {t.coins}
                 </span>
               </>
             )}
@@ -1139,7 +1139,7 @@ export const GameView: React.FC<GameViewProps> = ({
               <>
                 <span className="text-slate-600">·</span>
                 <span className="flex items-center gap-1 text-[11px] font-bold text-[#f3d26b] tabular-nums">
-                  <Coins className="h-3 w-3" />+{hud.coinsEarnedThisMatch}
+                  <Coins className="h-3 w-3" />+{hud.coinsEarnedThisMatch.toLocaleString()}
                 </span>
               </>
             )}
@@ -1660,7 +1660,7 @@ export const GameView: React.FC<GameViewProps> = ({
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 style={{ left: spinMenu.x, top: spinMenu.y }}
-                className="fixed z-40 flex -translate-x-1/2 -translate-y-full items-center gap-1.5 rounded-2xl border-2 border-white/85 bg-[#070d1b]/95 p-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.85)] backdrop-blur-md"
+                className="fixed z-40 flex -translate-x-1/2 -translate-y-full items-center gap-1.5 rounded-2xl border-2 border-white/85 bg-[#070d1b]/96 p-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.85)]"
               >
                 <button
                   type="button"
@@ -2024,7 +2024,7 @@ export const GameView: React.FC<GameViewProps> = ({
               <div className="my-3 flex items-center justify-center gap-2 border-y border-white/10 py-3">
                 <Coins className="h-5 w-5 text-[#facc15]" />
                 <span className="font-display text-2xl font-black text-[#f3d26b] tabular-nums">
-                  {hud.matchWinner === 'player' ? '+10' : '0'} {t.coins}
+                  {hud.matchWinner === 'player' ? '+10,000' : '0'} {t.coins}
                 </span>
               </div>
             ) : !isTwoSidedInit ? (
@@ -2072,7 +2072,8 @@ export const GameView: React.FC<GameViewProps> = ({
                   {t.winBonusLabel}
                 </span>
                 <span className="flex items-center gap-1 font-display text-lg font-black text-[#f3d26b] tabular-nums">
-                  <Coins className="h-4 w-4 text-[#d4af37]" />+{hud.winBonusAwarded || 35}
+                  <Coins className="h-4 w-4 text-[#d4af37]" />+
+                  {(hud.winBonusAwarded || 35_000).toLocaleString()}
                 </span>
               </div>
             )}
@@ -2106,9 +2107,9 @@ export const GameView: React.FC<GameViewProps> = ({
                 <span className="text-xs font-extrabold text-emerald-200">
                   {t.seasonCompleteTitle} (#{saveData.league.pendingSeasonReward.rank})
                 </span>
-                <span className="flex items-center gap-1 font-display text-lg font-black text-emerald-300 tabular-nums">
+                <span className="flex items-center gap-1 text-lg font-black text-emerald-300 tabular-nums font-display">
                   <Coins className="h-4 w-4" />+
-                  {saveData.league.pendingSeasonReward.coins}
+                  {saveData.league.pendingSeasonReward.coins.toLocaleString()}
                 </span>
               </div>
             )}
@@ -2116,11 +2117,17 @@ export const GameView: React.FC<GameViewProps> = ({
             <div className="mb-3 flex items-center justify-center gap-4 text-xs font-bold text-slate-300 tabular-nums">
               <span className="flex items-center gap-1 text-[#f3d26b]">
                 <Coins className="h-3.5 w-3.5 text-[#d4af37]" />
-                {t.earnedCoins}: +{mode === 'daily' ? (hud.matchWinner === 'player' ? 10 : 0) : hud.coinsEarnedThisMatch}
+                {t.earnedCoins}: +
+                {(mode === 'daily'
+                  ? hud.matchWinner === 'player'
+                    ? 10_000
+                    : 0
+                  : hud.coinsEarnedThisMatch
+                ).toLocaleString()}
               </span>
               <span className="text-slate-600">·</span>
               <span className="text-white">
-                {t.totalBalance}: {saveData.coins}
+                {t.totalBalance}: {saveData.coins.toLocaleString()}
               </span>
             </div>
 

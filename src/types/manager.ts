@@ -63,9 +63,21 @@ export interface ManagerPlayer {
   starter: boolean;
   kickTaker: boolean;
   instruction: ManagerPlayerInstruction;
+  aptitude: number; // 0.55..0.95 personal training growth aptitude
   pendingQuestion?: ManagerPlayerQuestion | null;
   lastReplyAr?: string;
   lastReplyEn?: string;
+}
+
+export interface ManagerBroadcastEvent {
+  id: string;
+  minute: number;
+  half: 1 | 2;
+  team: 'home' | 'away';
+  type: 'goal' | 'chance' | 'save' | 'yellow' | 'red';
+  playerName: string;
+  textAr: string;
+  textEn: string;
 }
 
 export interface ManagerTransferTarget {
@@ -206,4 +218,10 @@ export interface ManagerCareerState {
   lastPressStatementAr?: string;
   lastPressStatementEn?: string;
   pendingClubOffer?: ManagerClubOffer | null;
+  activeTraining?: { playerId: string; startedAt: number; endsAt: number } | null;
+  activeTrainings?: Partial<
+    Record<ManagerPosition, { playerId: string; startedAt: number; endsAt: number }>
+  >;
+  seasonEndedOfferUnlocked?: boolean;
+  thousandsUnifiedV1?: boolean;
 }

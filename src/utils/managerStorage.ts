@@ -69,8 +69,18 @@ export function ensureManagerCareerFields(
           ? p.pitchY
           : Math.round(slotDef.ny * 100),
       rating: typeof p.rating === 'number' ? p.rating : 75,
-      baseValue: typeof p.baseValue === 'number' ? p.baseValue : 250,
-      marketValue: typeof p.marketValue === 'number' ? p.marketValue : 250,
+      baseValue:
+        typeof p.baseValue === 'number'
+          ? !raw.thousandsUnifiedV1 && p.baseValue < 5000
+            ? p.baseValue * 1000
+            : p.baseValue
+          : 250_000,
+      marketValue:
+        typeof p.marketValue === 'number'
+          ? !raw.thousandsUnifiedV1 && p.marketValue < 5000
+            ? p.marketValue * 1000
+            : p.marketValue
+          : 250_000,
       stamina: typeof p.stamina === 'number' ? p.stamina : 90,
       sharpness: typeof p.sharpness === 'number' ? p.sharpness : 80,
       morale: typeof p.morale === 'number' ? p.morale : 76,
@@ -89,6 +99,10 @@ export function ensureManagerCareerFields(
       starter: isStarter,
       kickTaker: Boolean(p.kickTaker),
       instruction: p.instruction || 'default',
+      aptitude:
+        typeof p.aptitude === 'number' && p.aptitude >= 0.4 && p.aptitude <= 1
+          ? p.aptitude
+          : Math.min(0.95, Math.max(0.55, Number((0.66 + ((idx % 5) * 0.05)).toFixed(2)))),
       pendingQuestion: p.pendingQuestion ?? null,
       lastReplyAr: p.lastReplyAr,
       lastReplyEn: p.lastReplyEn,
@@ -173,7 +187,16 @@ export function ensureManagerCareerFields(
       raw.tempo === 'calm' || raw.tempo === 'fast' ? raw.tempo : 'calm',
     seasonNumber: normalizedSeason,
     matchday: normalizedMatchday,
-    budget: typeof raw.budget === 'number' ? Math.max(0, raw.budget) : base.budget,
+    restDaysRemaining: 0,
+    budget:
+      typeof raw.budget === 'number'
+        ? Math.max(
+            0,
+            !raw.thousandsUnifiedV1 && raw.budget < 50000
+              ? raw.budget * 1000
+              : raw.budget
+          )
+        : base.budget,
     teamSpirit: typeof raw.teamSpirit === 'number' ? raw.teamSpirit : base.teamSpirit,
     boardConfidence:
       typeof raw.boardConfidence === 'number' ? raw.boardConfidence : base.boardConfidence,
@@ -193,6 +216,46 @@ export function ensureManagerCareerFields(
       : [],
     squad: finalSquad,
     competitions: mergedComp,
+    pendingClubOffer: raw.pendingClubOffer
+      ? {
+          ...raw.pendingClubOffer,
+          budgetBonus:
+            !raw.thousandsUnifiedV1 && raw.pendingClubOffer.budgetBonus < 10000
+              ? raw.pendingClubOffer.budgetBonus * 1000
+              : raw.pendingClubOffer.budgetBonus,
+        }
+      : null,
+    activeTraining: null,
+    activeTrainings: (() => {
+      const result: Partial<
+        Record<ManagerPlayer['position'], { playerId: string; startedAt: number; endsAt: number }>
+      > = {};
+      const positions: ManagerPlayer['position'][] = ['GK', 'DEF', 'MID', 'FWD'];
+      if (raw.activeTrainings && typeof raw.activeTrainings === 'object') {
+        for (const pos of positions) {
+          const slot = raw.activeTrainings[pos];
+          if (slot && typeof slot.playerId === 'string' && typeof slot.endsAt === 'number') {
+            const matchesPos = finalSquad.some((p) => p.id === slot.playerId && p.position === pos);
+            if (matchesPos) {
+              result[pos] = slot;
+            }
+          }
+        }
+      }
+      if (
+        raw.activeTraining &&
+        typeof raw.activeTraining.playerId === 'string' &&
+        typeof raw.activeTraining.endsAt === 'number'
+      ) {
+        const legacyPlayer = finalSquad.find((p) => p.id === raw.activeTraining?.playerId);
+        if (legacyPlayer && !result[legacyPlayer.position]) {
+          result[legacyPlayer.position] = raw.activeTraining;
+        }
+      }
+      return result;
+    })(),
+    seasonEndedOfferUnlocked: Boolean(raw.seasonEndedOfferUnlocked),
+    thousandsUnifiedV1: true,
   };
 }
 

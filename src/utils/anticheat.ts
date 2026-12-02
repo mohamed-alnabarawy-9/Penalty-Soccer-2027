@@ -98,8 +98,8 @@ export function computeSaveSignature(data: SaveData): string {
 export function verifySaveIntegrity(
   parsed: Partial<SaveData>
 ): { ok: boolean; reasonAr: string; reasonEn: string; code: string } {
-  // Check impossible stat ranges
-  if (typeof parsed.coins === 'number' && (parsed.coins < 0 || parsed.coins > 500000 || !Number.isFinite(parsed.coins))) {
+  // Check impossible stat ranges (thousands unified)
+  if (typeof parsed.coins === 'number' && (parsed.coins < 0 || parsed.coins > 500_000_000 || !Number.isFinite(parsed.coins))) {
     return {
       ok: false,
       code: 'AC-STAT-COINS',
@@ -110,7 +110,7 @@ export function verifySaveIntegrity(
   if (
     parsed.dailyAttempt &&
     typeof parsed.dailyAttempt.coinsAwarded === 'number' &&
-    (parsed.dailyAttempt.coinsAwarded < 0 || parsed.dailyAttempt.coinsAwarded > 10)
+    (parsed.dailyAttempt.coinsAwarded < 0 || parsed.dailyAttempt.coinsAwarded > 100_000)
   ) {
     return {
       ok: false,
@@ -177,7 +177,7 @@ export function verifySaveIntegrity(
       };
     }
   } else if (
-    (typeof parsed.coins === 'number' && parsed.coins > 2000) ||
+    (typeof parsed.coins === 'number' && parsed.coins > 2_000_000) ||
     (parsed.playerProfile && parsed.playerProfile.overall > 60)
   ) {
     return {

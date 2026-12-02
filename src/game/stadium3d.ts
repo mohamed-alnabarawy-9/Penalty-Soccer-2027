@@ -197,16 +197,14 @@ export class Stadium3DRenderer {
     const h = Math.max(1, container.clientHeight || window.innerHeight);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !isTouchMobile,
+      antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
       alpha: false,
     });
     this.renderer.setPixelRatio(
       this.isSoftwareGl
         ? 1
-        : isTouchMobile
-        ? Math.min(window.devicePixelRatio || 1, 1.25)
-        : Math.min(window.devicePixelRatio || 1, 1.5)
+        : Math.min(window.devicePixelRatio || 1, isTouchMobile ? 1.5 : 1.75)
     );
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -669,13 +667,13 @@ export class Stadium3DRenderer {
       ctx.fillRect(0, i * stripeH, texSize, stripeH + 1);
     }
 
-    // Subtle organic grass blades & light mowing sheen (kept lean for fast startup)
-    ctx.fillStyle = 'rgba(255,255,255,0.024)';
-    for (let i = 0; i < 2400; i++) {
+    // Ultra-subtle organic grass sheen (zero moire/pixelation at low foreground angles)
+    ctx.fillStyle = 'rgba(255,255,255,0.01)';
+    for (let i = 0; i < 900; i++) {
       ctx.fillRect(Math.random() * texSize, Math.random() * texSize, 2, 4);
     }
-    ctx.fillStyle = 'rgba(0,0,0,0.03)';
-    for (let i = 0; i < 1400; i++) {
+    ctx.fillStyle = 'rgba(0,0,0,0.012)';
+    for (let i = 0; i < 600; i++) {
       ctx.fillRect(Math.random() * texSize, Math.random() * texSize, 2, 4);
     }
 
@@ -760,7 +758,7 @@ export class Stadium3DRenderer {
 
     const pitchTex = new THREE.CanvasTexture(canvas);
     pitchTex.colorSpace = THREE.SRGBColorSpace;
-    pitchTex.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    pitchTex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
 
     this.pitchMat = new THREE.MeshStandardMaterial({
       map: pitchTex,
@@ -810,7 +808,7 @@ export class Stadium3DRenderer {
     lctx.font = '900 38px sans-serif';
     lctx.textAlign = 'center';
     lctx.textBaseline = 'middle';
-    lctx.fillText('E-FOOTBALL · EGYPTIAN LEAGUE 2026/2027 · النبراوي', 512, 48);
+    lctx.fillText('EGYPTIAN LEAGUE ARENA · الدوري المصري · النبراوي', 512, 48);
 
     const ledTex = new THREE.CanvasTexture(ledCanvas);
     ledTex.colorSpace = THREE.SRGBColorSpace;

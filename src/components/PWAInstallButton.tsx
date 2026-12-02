@@ -43,7 +43,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ lang }) => {
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/88 p-4">
             <div className="w-full max-w-sm rounded-2xl border border-[#d4af37]/40 bg-[#0d1017] p-5 text-white shadow-2xl">
               <div className="flex items-center justify-between border-b border-white/10 pb-3">
                 <h3 className="text-base font-bold text-[#f3d26b]">
@@ -85,7 +85,7 @@ export const OfflineIndicator: React.FC<{ lang: Language }> = ({ lang }) => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[70] flex items-center gap-2 rounded-lg border border-[#d4af37]/40 bg-[#0b0e14]/95 px-3 py-1.5 text-xs font-semibold text-[#f3d26b] shadow-lg backdrop-blur-md">
+    <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[70] flex items-center gap-2 rounded-lg border border-[#d4af37]/50 bg-[#0b0e14]/96 px-3 py-1.5 text-xs font-semibold text-[#f3d26b] shadow-lg">
       <WifiOff className="w-3.5 h-3.5" />
       <span>{TEXT[lang].offlineBanner}</span>
     </div>

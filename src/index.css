@@ -13,6 +13,8 @@
     overflow: hidden;
     background-color: #07080b;
     font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     touch-action: manipulation;
     user-select: none;
     -webkit-user-select: none;
@@ -120,3 +122,178 @@
 .animate-match-fill {
   animation: matchTransferFill 2.35s linear forwards;
 }
+
+@keyframes goalScreenShake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  15% {
+    transform: translate3d(-6px, 3px, 0) rotate(-0.4deg);
+  }
+  30% {
+    transform: translate3d(6px, -4px, 0) rotate(0.4deg);
+  }
+  45% {
+    transform: translate3d(-5px, -2px, 0) rotate(-0.25deg);
+  }
+  60% {
+    transform: translate3d(4px, 3px, 0) rotate(0.2deg);
+  }
+  75% {
+    transform: translate3d(-3px, 1px, 0);
+  }
+}
+
+.animate-goal-shake {
+  animation: goalScreenShake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes ballShootLeftGoal {
+  0% {
+    opacity: 0;
+    transform: translate3d(-138px, 16px, 0) scale(0.78) rotate(0deg);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(-112px, 10px, 0) scale(0.88) rotate(65deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(-44px, -2px, 0) scale(1.04) rotate(240deg);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(12px, -6px, 0) scale(0.95) rotate(480deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(16px, 3px, 0) scale(0.8) rotate(560deg);
+  }
+}
+
+@keyframes ballShootRightGoal {
+  0% {
+    opacity: 0;
+    transform: translate3d(138px, 16px, 0) scale(0.78) rotate(0deg);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(112px, 10px, 0) scale(0.88) rotate(-65deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(44px, -2px, 0) scale(1.04) rotate(-240deg);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(-12px, -6px, 0) scale(0.95) rotate(-480deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(-16px, 3px, 0) scale(0.8) rotate(-560deg);
+  }
+}
+
+@keyframes ballShootLeftMiss {
+  0% {
+    opacity: 0;
+    transform: translate3d(-138px, 16px, 0) scale(0.78) rotate(0deg);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(-108px, 10px, 0) scale(0.88) rotate(65deg);
+  }
+  60% {
+    opacity: 1;
+    transform: translate3d(-24px, -8px, 0) scale(1.02) rotate(260deg);
+  }
+  88% {
+    opacity: 1;
+    transform: translate3d(72px, -22px, 0) scale(0.84) rotate(510deg);
+  }
+  100% {
+    opacity: 0.7;
+    transform: translate3d(88px, -26px, 0) scale(0.72) rotate(580deg);
+  }
+}
+
+@keyframes ballShootRightMiss {
+  0% {
+    opacity: 0;
+    transform: translate3d(138px, 16px, 0) scale(0.78) rotate(0deg);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(108px, 10px, 0) scale(0.88) rotate(-65deg);
+  }
+  60% {
+    opacity: 1;
+    transform: translate3d(24px, -8px, 0) scale(1.02) rotate(-260deg);
+  }
+  88% {
+    opacity: 1;
+    transform: translate3d(-72px, -22px, 0) scale(0.84) rotate(-510deg);
+  }
+  100% {
+    opacity: 0.7;
+    transform: translate3d(-88px, -26px, 0) scale(0.72) rotate(-580deg);
+  }
+}
+
+@keyframes goalNetRipple {
+  0%,
+  72% {
+    transform: scale3d(1, 1, 1);
+  }
+  82% {
+    transform: scale3d(1.06, 0.94, 1);
+  }
+  91% {
+    transform: scale3d(0.98, 1.03, 1);
+  }
+  100% {
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+@keyframes missXPop {
+  0%,
+  72% {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  86% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-ball-left-goal {
+  animation: ballShootLeftGoal 1.45s cubic-bezier(0.32, 0.04, 0.78, 0.92) forwards;
+}
+
+.animate-ball-right-goal {
+  animation: ballShootRightGoal 1.45s cubic-bezier(0.32, 0.04, 0.78, 0.92) forwards;
+}
+
+.animate-ball-left-miss {
+  animation: ballShootLeftMiss 1.45s cubic-bezier(0.32, 0.04, 0.78, 0.92) forwards;
+}
+
+.animate-ball-right-miss {
+  animation: ballShootRightMiss 1.45s cubic-bezier(0.32, 0.04, 0.78, 0.92) forwards;
+}
+
+.animate-net-ripple {
+  animation: goalNetRipple 1.55s ease-out forwards;
+}
+
+.animate-miss-x {
+  animation: missXPop 1.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+

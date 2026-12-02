@@ -219,27 +219,39 @@ export const PlayerHouseNegotiationModal: React.FC<
   onSignPlayer,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [feeOffer, setFeeOffer] = useState(200);
-  const [salaryOffer, setSalaryOffer] = useState(40);
+  const [feeOffer, setFeeOffer] = useState(200_000);
+  const [salaryOffer, setSalaryOffer] = useState(40_000);
+  const [releaseClauseOffer, setReleaseClauseOffer] = useState(350_000);
   const contractYears = 3; // Handled silently without displaying contract years UI
   const [roleOffer, setRoleOffer] = useState<'key' | 'rotation'>('key');
   const [chatInput, setChatInput] = useState('');
   const [turn, setTurn] = useState(1);
   const [mood, setMood] = useState(72);
+  const [askPriceDelta, setAskPriceDelta] = useState(0);
+  const [askWageDelta, setAskWageDelta] = useState(0);
   const [status, setStatus] = useState<'active' | 'agreed' | 'signing' | 'walkout'>('active');
   const signTimerRef = useRef<number | null>(null);
-  const [latestBubble, setLatestBubble] = useState<{ ar: string; en: string }>({
+  const [latestBubble, setLatestBubble] = useState<{
+    speaker: 'manager' | 'player' | 'agent';
+    ar: string;
+    en: string;
+  }>({
+    speaker: 'player',
     ar: 'اللاعب: سعيد بوجودي هنا، لكن العرض يحتاج لتحسين.',
     en: 'Player: Glad to host you here, though the terms need improving.',
   });
 
   useEffect(() => {
     if (!open || !target) return;
-    setFeeOffer(Math.max(80, Math.round(target.askingPrice * 0.9)));
+    const initFee = Math.max(80_000, Math.round((target.askingPrice * 0.9) / 1000) * 1000);
+    setFeeOffer(initFee);
     setSalaryOffer(target.desiredSalary);
+    setReleaseClauseOffer(Math.max(150_000, Math.round((initFee * 1.4) / 1000) * 1000));
     setRoleOffer('key');
     setTurn(1);
     setMood(72);
+    setAskPriceDelta(0);
+    setAskWageDelta(0);
     setChatInput('');
     setStatus('active');
     if (signTimerRef.current) {
@@ -247,8 +259,9 @@ export const PlayerHouseNegotiationModal: React.FC<
       signTimerRef.current = null;
     }
     setLatestBubble({
-      ar: `اللاعب: سعيد بوجودي هنا في منزلي، لكن العرض يحتاج لتحسين.`,
-      en: `Player: Happy to host you for ${clubName}, though the terms need improving.`,
+      speaker: 'player',
+      ar: 'سعيد بوجودي هنا، لكن العرض يحتاج لتحسين.',
+      en: `Happy to host you for ${clubName}, though the terms need improving.`,
     });
   }, [open, target, clubName]);
 
@@ -636,9 +649,9 @@ export const PlayerHouseNegotiationModal: React.FC<
   if (!open || !target) return null;
 
   const isRtl = lang === 'ar';
-  const currentWageEur = Math.max(15, Math.round(target.desiredSalary * 0.7)) * 1000;
-  const requestedWageEur = salaryOffer * 1000;
-  const releaseClauseM = Math.max(1, Math.round(feeOffer / 10));
+  const currentWage = Math.max(10_000, Math.round((target.currentWage || target.desiredSalary * 0.72) / 1000) * 1000);
+  const effectiveAskPrice = Math.max(50_000, target.askingPrice + askPriceDelta);
+  const effectiveDesiredWage = Math.max(15_000, target.desiredSalary + askWageDelta);
 
   const handleSendChat = () => {
     if (!chatInput.trim() || status !== 'active') return;
@@ -649,13 +662,29 @@ export const PlayerHouseNegotiationModal: React.FC<
     const nlu = analyzeNegotiationChat(userMsg, target, roleOffer);
     const nextMood = Math.max(0, Math.min(100, mood + nlu.moodShift));
     setMood(nextMood);
-    setLatestBubble({ ar: nlu.replyAr, en: nlu.replyEn });
+
+    // Typed chat updates BOTH mood and player's asking demands
+    if (nlu.moodShift >= 6 || nlu.scoreDelta > 6) {
+      setAskPriceDelta((d) => Math.max(-Math.round(target.askingPrice * 0.18), d - 10_000));
+      setAskWageDelta((d) => Math.max(-Math.round(target.desiredSalary * 0.16), d - 3_000));
+    } else if (nlu.moodShift <= -5) {
+      setAskPriceDelta((d) => d + 15_000);
+      setAskWageDelta((d) => d + 5_000);
+    }
+
+    const isAgentReply =
+      nlu.replyAr.startsWith('الوكيل') || nlu.replyEn.startsWith('Agent');
+    setLatestBubble({
+      speaker: isAgentReply ? 'agent' : 'player',
+      ar: nlu.replyAr.replace(/^(اللاعب|الوكيل):\s*/, ''),
+      en: nlu.replyEn.replace(/^(Player|Agent):\s*/, ''),
+    });
 
     if (nlu.instantWalkout || nextMood <= 12) {
       soundEngine.playMiss();
       setStatus('walkout');
     } else if (nlu.scoreDelta > 10 && nextMood >= 78) {
-      setFeeOffer((prev) => Math.max(80, prev - 6));
+      setFeeOffer((prev) => Math.max(60_000, prev - 10_000));
     }
   };
 
@@ -663,15 +692,17 @@ export const PlayerHouseNegotiationModal: React.FC<
     soundEngine.playClick();
     if (feeOffer > budget) {
       setLatestBubble({
-        ar: 'الوكيل: المبلغ المعروض يتجاوز ميزانية النادي الحالية!',
-        en: 'Agent: Offered fee exceeds your current club budget!',
+        speaker: 'agent',
+        ar: 'المبلغ المعروض يتجاوز ميزانية النادي الحالية!',
+        en: 'Offered fee exceeds your current club budget!',
       });
       return;
     }
 
-    const feeRatio = feeOffer / target.askingPrice;
-    const salaryRatio = salaryOffer / target.desiredSalary;
-    let score = feeRatio * 55 + salaryRatio * 34 + (mood - 64) * 0.3;
+    const feeRatio = feeOffer / Math.max(1, effectiveAskPrice);
+    const salaryRatio = salaryOffer / Math.max(1, effectiveDesiredWage);
+    const clauseBonus = releaseClauseOffer >= feeOffer * 1.15 ? 4 : -4;
+    let score = feeRatio * 55 + salaryRatio * 34 + (mood - 64) * 0.3 + clauseBonus;
     if (target.personality === 'ambitious' && roleOffer === 'key') score += 13;
     if (target.personality === 'mercenary' && salaryRatio >= 1.1) score += 14;
     if (contractYears >= 3 && contractYears <= 4) score += 5;
@@ -681,25 +712,28 @@ export const PlayerHouseNegotiationModal: React.FC<
       setMood(98);
       setStatus('agreed');
       setLatestBubble({
-        ar: `اللاعب: اتفقنا! سعيد جداً بالتوقيع مع ${clubName} والانضمام للفريق!`,
-        en: `Player: Deal agreed! Thrilled to sign with ${clubName}!`,
+        speaker: 'player',
+        ar: `اتفقنا! سعيد جداً بالتوقيع مع ${clubName}!`,
+        en: `Deal agreed! Thrilled to sign with ${clubName}!`,
       });
-    } else if (turn >= 3 || score < 56) {
+    } else if (turn >= 3 || score < 54) {
       soundEngine.playMiss();
       setMood(10);
       setStatus('walkout');
       setLatestBubble({
-        ar: 'الوكيل: نعتذر، العرض لا يناسب تطلعاتنا.. المفاوضات انتهت!',
-        en: 'Agent: Sorry, the offer falls short — talks are closed!',
+        speaker: 'agent',
+        ar: 'نعتذر، العرض لا يناسب تطلعاتنا.. المفاوضات انتهت!',
+        en: 'Sorry, the offer falls short — talks are closed!',
       });
     } else {
-      const nextMood = Math.max(24, mood - (score < 74 ? 15 : 5));
+      const nextMood = Math.max(24, mood - (score < 74 ? 14 : 5));
       setMood(nextMood);
       setTurn((t) => t + 1);
-      const askBump = Math.round(target.askingPrice * (score < 74 ? 1.05 : 0.96));
+      const askBump = Math.round((effectiveAskPrice * (score < 74 ? 1.04 : 0.96)) / 1000) * 1000;
       setLatestBubble({
-        ar: `اللاعب: العرض يحتاج لتحسين.. نطلب نحو ${askBump} 💰 وراتب €${(target.desiredSalary * 1000).toLocaleString()} (جولة ${turn}/3)`,
-        en: `Player: Needs improvement — looking for ~${askBump} 💰 & €${(target.desiredSalary * 1000).toLocaleString()} wage (${turn}/3)`,
+        speaker: 'player',
+        ar: `نطلب ${askBump.toLocaleString()} 💰 وراتب ${effectiveDesiredWage.toLocaleString()} (جولة ${turn}/3)`,
+        en: `Looking for ~${askBump.toLocaleString()} 💰 & ${effectiveDesiredWage.toLocaleString()} wage (${turn}/3)`,
       });
     }
   };
@@ -726,38 +760,51 @@ export const PlayerHouseNegotiationModal: React.FC<
                 {isRtl ? 'الراتب الأسبوعي الحالي:' : 'Current Weekly Wage:'}
               </div>
               <div className="font-display text-sm font-black text-[#f3d26b] tabular-nums">
-                €{currentWageEur.toLocaleString()}
+                {currentWage.toLocaleString()} 💰
               </div>
             </div>
             <Coins className="h-6 w-6 shrink-0 text-[#facc15]" />
           </div>
 
-          {/* 2. Offered / Requested Weekly Wage */}
+          {/* 2. Weekly Wage Offer (With +/- AND Direct Numeric Input) */}
           <div className="rounded-xl border border-white/15 bg-[#0a1120]/85 px-3 py-2 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[10px] font-bold text-slate-300">
-                  {isRtl ? 'الراتب الأسبوعي المطلوب:' : 'Weekly Wage Offer:'}
+                  {isRtl
+                    ? `الراتب المعروض (المطلوب ${effectiveDesiredWage.toLocaleString()}):`
+                    : `Weekly Wage (Asked ${effectiveDesiredWage.toLocaleString()}):`}
                 </div>
                 <div className="font-display text-sm font-black text-[#facc15] tabular-nums">
-                  €{requestedWageEur.toLocaleString()}
+                  {salaryOffer.toLocaleString()} 💰
                 </div>
               </div>
-              <Coins className="h-6 w-6 shrink-0 text-[#facc15]" />
+              <Coins className="h-5 w-5 shrink-0 text-[#facc15]" />
             </div>
             {status === 'active' && (
-              <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSalaryOffer((v) => Math.max(20, v - 5))}
-                  className="flex h-6 flex-1 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
+                  onClick={() => setSalaryOffer((v) => Math.max(10_000, v - 5_000))}
+                  className="flex h-7 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
                 >
                   -
                 </button>
+                <input
+                  type="number"
+                  min={5000}
+                  step={1000}
+                  value={salaryOffer}
+                  onChange={(e) => {
+                    const n = Math.max(0, Number(e.target.value) || 0);
+                    setSalaryOffer(n);
+                  }}
+                  className="h-7 min-w-0 flex-1 rounded-lg border border-white/15 bg-black/55 px-2 text-center font-display text-xs font-black text-white outline-none focus:border-[#d4af37] tabular-nums"
+                />
                 <button
                   type="button"
-                  onClick={() => setSalaryOffer((v) => Math.min(120, v + 5))}
-                  className="flex h-6 flex-1 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
+                  onClick={() => setSalaryOffer((v) => Math.min(350_000, v + 5_000))}
+                  className="flex h-7 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
                 >
                   +
                 </button>
@@ -765,7 +812,7 @@ export const PlayerHouseNegotiationModal: React.FC<
             )}
           </div>
 
-          {/* 3. Potential Bonuses / Squad Role (Contract Years Omitted Intentionally) */}
+          {/* 3. Potential Bonuses / Squad Role */}
           <div className="rounded-xl border border-white/15 bg-[#0a1120]/85 px-3 py-2 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-black text-slate-200">
@@ -801,35 +848,95 @@ export const PlayerHouseNegotiationModal: React.FC<
             </div>
           </div>
 
-          {/* 4. Release Clause & Transfer Fee */}
+          {/* 4. Transfer Fee (Manual Input + +/-) */}
           <div className="rounded-xl border border-white/15 bg-[#0a1120]/85 px-3 py-2 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-[10px] font-bold text-slate-300">
-                  {isRtl ? 'شرط جزائي / قيمة الصفقة:' : 'Release Clause / Fee:'}
+                  {isRtl
+                    ? `قيمة الانتقال (المطلوب ${effectiveAskPrice.toLocaleString()}):`
+                    : `Transfer Fee (Asked ${effectiveAskPrice.toLocaleString()}):`}
                 </div>
-                <div className="flex items-center gap-2 font-display text-sm font-black text-[#f3d26b] tabular-nums">
-                  <span>€{releaseClauseM}M</span>
-                  <span className="text-[10px] text-cyan-300">({feeOffer} 💰)</span>
+                <div className="font-display text-sm font-black text-cyan-300 tabular-nums">
+                  {feeOffer.toLocaleString()} 💰
+                </div>
+              </div>
+              <ShieldCheck className="h-5 w-5 shrink-0 text-cyan-300" />
+            </div>
+            {status === 'active' && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFeeOffer((v) => Math.max(30_000, v - 10_000))}
+                  className="flex h-7 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
+                >
+                  -
+                </button>
+                <input
+                  type="number"
+                  min={10000}
+                  step={5000}
+                  value={feeOffer}
+                  onChange={(e) => {
+                    const n = Math.max(0, Number(e.target.value) || 0);
+                    setFeeOffer(n);
+                  }}
+                  className="h-7 min-w-0 flex-1 rounded-lg border border-white/15 bg-black/55 px-2 text-center font-display text-xs font-black text-white outline-none focus:border-[#d4af37] tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFeeOffer((v) =>
+                      Math.min(Math.max(1_500_000, target.askingPrice + 500_000), v + 10_000)
+                    )
+                  }
+                  className="flex h-7 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
+                >
+                  +
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 5. Release Clause (Manual Input + +/-) */}
+          <div className="rounded-xl border border-white/15 bg-[#0a1120]/85 px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold text-slate-300">
+                  {isRtl ? 'الشرط الجزائي:' : 'Release Clause:'}
+                </div>
+                <div className="font-display text-sm font-black text-[#f3d26b] tabular-nums">
+                  {releaseClauseOffer.toLocaleString()} 💰
                 </div>
               </div>
               <ShieldCheck className="h-5 w-5 shrink-0 text-slate-200" />
             </div>
             {status === 'active' && (
-              <div className="flex items-center justify-between gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setFeeOffer((v) => Math.max(60, v - 10))}
-                  className="flex h-6 flex-1 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
-                >
-                  -
-                </button>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() =>
-                    setFeeOffer((v) => Math.min(Math.max(450, target.askingPrice + 140), v + 10))
+                    setReleaseClauseOffer((v) => Math.max(50_000, v - 25_000))
                   }
-                  className="flex h-6 flex-1 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
+                  className="flex h-7 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
+                >
+                  -
+                </button>
+                <input
+                  type="number"
+                  min={25000}
+                  step={10000}
+                  value={releaseClauseOffer}
+                  onChange={(e) => {
+                    const n = Math.max(0, Number(e.target.value) || 0);
+                    setReleaseClauseOffer(n);
+                  }}
+                  className="h-7 min-w-0 flex-1 rounded-lg border border-white/15 bg-black/55 px-2 text-center font-display text-xs font-black text-white outline-none focus:border-[#d4af37] tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={() => setReleaseClauseOffer((v) => v + 25_000)}
+                  className="flex h-7 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-xs font-black text-white hover:bg-white/20"
                 >
                   +
                 </button>
@@ -860,8 +967,9 @@ export const PlayerHouseNegotiationModal: React.FC<
                 soundEngine.playVictory();
                 setStatus('signing');
                 setLatestBubble({
-                  ar: `اللاعب: أوقع العقد الآن على المنصة أمام الجماهير — رسمياً في ${clubName}!`,
-                  en: `Player: Signing on the official podium now — officially joining ${clubName}!`,
+                  speaker: 'player',
+                  ar: `أوقع العقد الآن على المنصة أمام الجماهير — رسمياً في ${clubName}!`,
+                  en: `Signing on the official podium now — officially joining ${clubName}!`,
                 });
                 if (signTimerRef.current) window.clearTimeout(signTimerRef.current);
                 signTimerRef.current = window.setTimeout(() => {
@@ -915,7 +1023,7 @@ export const PlayerHouseNegotiationModal: React.FC<
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-3 left-3 z-20 flex h-9 items-center gap-1 rounded-xl border border-white/25 bg-[#0b1224]/85 px-2.5 text-xs font-black text-slate-100 shadow-lg backdrop-blur-sm hover:bg-white/15"
+          className="absolute top-3 left-3 z-20 flex h-9 items-center gap-1 rounded-xl border border-white/25 bg-[#0b1224]/95 px-2.5 text-xs font-black text-slate-100 shadow-lg hover:bg-white/15"
           aria-label="Close"
         >
           <X className="h-4 w-4" />
@@ -925,7 +1033,7 @@ export const PlayerHouseNegotiationModal: React.FC<
         {/* Top Right inside Scene: Compact Player & Club Budget Badge */}
         <div
           dir={isRtl ? 'rtl' : 'ltr'}
-          className="pointer-events-none absolute top-3 right-3 z-20 rounded-xl border border-[#d4af37]/50 bg-[#0b1224]/85 px-3 py-1.5 text-end backdrop-blur-sm shadow-lg"
+          className="pointer-events-none absolute top-3 right-3 z-20 rounded-xl border border-[#d4af37]/50 bg-[#0b1224]/95 px-3 py-1.5 text-end shadow-lg"
         >
           <div className="text-xs font-black text-white">
             {isRtl ? target.nameAr : target.nameEn} · OVR {target.rating}
@@ -935,54 +1043,85 @@ export const PlayerHouseNegotiationModal: React.FC<
               {isRtl ? target.clubNameAr : target.clubNameEn} · {target.position}
             </span>
             <span className="text-emerald-300">
-              {isRtl ? `ميزانيتك: ${budget} 💰` : `${budget} 💰`}
+              {isRtl
+                ? `ميزانيتك: ${budget.toLocaleString()} 💰`
+                : `${budget.toLocaleString()} 💰`}
             </span>
           </div>
         </div>
 
-        {/* Bottom Dialogue Bar Matching Ref Image 2 ("اللاعب: سعيد بوجودي هنا...") + Reply Input */}
+        {/* FLOATING SPEECH BUBBLE DIRECTLY ABOVE ACTIVE SPEAKER'S HEAD */}
         <div
           dir={isRtl ? 'rtl' : 'ltr'}
-          className="absolute inset-x-4 bottom-2.5 z-20 mx-auto flex max-w-2xl flex-col gap-1.5"
+          className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-full transition-all duration-300"
+          style={{
+            left:
+              status === 'signing'
+                ? '54%'
+                : latestBubble.speaker === 'manager'
+                ? '26%'
+                : latestBubble.speaker === 'agent'
+                ? '81%'
+                : '65%',
+            top: status === 'signing' ? '22%' : '26%',
+          }}
         >
           <div
-            className={`rounded-2xl border px-4 py-2 text-center shadow-2xl backdrop-blur-md ${
+            className={`relative max-w-[230px] rounded-2xl border-2 px-3 py-2 text-center shadow-2xl sm:max-w-[280px] ${
               status === 'walkout'
-                ? 'border-red-400/75 bg-[#1a0b12]/92 text-red-200'
-                : 'border-white/20 bg-[#0f172a]/92 text-white'
+                ? 'border-red-400 bg-[#1a0b12]/98 text-red-100'
+                : 'border-[#facc15]/85 bg-[#0c162e]/98 text-white'
             }`}
           >
-            <div className="text-xs font-black sm:text-sm">
+            <div className="mb-0.5 text-[9px] font-black text-[#facc15]">
+              {latestBubble.speaker === 'agent'
+                ? isRtl
+                  ? 'وكيل اللاعب'
+                  : 'Agent'
+                : latestBubble.speaker === 'manager'
+                ? isRtl
+                  ? 'المدير الفني'
+                  : 'Manager'
+                : isRtl
+                ? target.nameAr
+                : target.nameEn}
+            </div>
+            <div className="text-[11px] font-extrabold leading-snug sm:text-xs">
               {isRtl ? latestBubble.ar : latestBubble.en}
             </div>
+            <span className="absolute -bottom-2 left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 border-r-2 border-b-2 border-[#facc15]/85 bg-[#0c162e]" />
           </div>
-
-          {status === 'active' && (
-            <div className="flex items-center gap-2 rounded-2xl border border-[#d4af37]/45 bg-[#0b1224]/92 px-2.5 py-1.5 shadow-xl backdrop-blur-sm">
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSendChat();
-                }}
-                placeholder={
-                  isRtl
-                    ? 'تحدث مع اللاعب والوكيل حول الراتب والمشروع...'
-                    : 'Reply to player & agent about wages or role...'
-                }
-                className="h-8 flex-1 rounded-lg border border-white/15 bg-black/55 px-3 text-xs font-bold text-white outline-none focus:border-[#d4af37]"
-              />
-              <button
-                type="button"
-                onClick={handleSendChat}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#d4af37] text-[#07080b] hover:bg-[#f0cd5e] active:scale-95"
-              >
-                <Send className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
         </div>
+
+        {/* Bottom Chat Input Bar */}
+        {status === 'active' && (
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className="absolute inset-x-4 bottom-2.5 z-20 mx-auto flex max-w-2xl items-center gap-2 rounded-2xl border border-[#d4af37]/45 bg-[#0b1224]/96 px-2.5 py-1.5 shadow-xl"
+          >
+            <input
+              type="text"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleSendChat();
+              }}
+              placeholder={
+                isRtl
+                  ? 'تحدث مع اللاعب والوكيل حول الراتب والمشروع...'
+                  : 'Reply to player & agent about wages or role...'
+              }
+              className="h-8 flex-1 rounded-lg border border-white/15 bg-black/55 px-3 text-xs font-bold text-white outline-none focus:border-[#d4af37]"
+            />
+            <button
+              type="button"
+              onClick={handleSendChat}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#d4af37] text-[#07080b] hover:bg-[#f0cd5e] active:scale-95"
+            >
+              <Send className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

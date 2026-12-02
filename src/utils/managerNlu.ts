@@ -569,7 +569,7 @@ export function analyzeNegotiationChat(
     return {
       scoreDelta: boost,
       moodShift: mood,
-      replyAr: `${target.nameAr} ابتسم بحماس: مشروع البطولات والدور القيادي هو ما أبحث عنه بالضبط!`,
+      replyAr: `${target.nameAr} ابتسم بحماس: مشروع الألقاب والدور القيادي هو ما أبحث عنه بالضبط!`,
       replyEn: `${target.nameEn} nods warmly: Winning silverware in a key role excites me!`,
       instantWalkout: false,
     };
