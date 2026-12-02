@@ -261,7 +261,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           <div className="flex min-w-0 items-center gap-2">
             <img
-              src="/pwa-192x192.png"
+              src="/ela-192x192.png"
               alt={t.title}
               className="h-7 w-7 shrink-0 rounded-lg border border-[#d4af37]/75 object-cover shadow"
             />

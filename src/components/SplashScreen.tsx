@@ -91,7 +91,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           >
             <div className="mb-4 h-20 w-20 overflow-hidden rounded-2xl border-2 border-[#d4af37] bg-[#0b1018] shadow-[0_0_40px_rgba(212,175,55,0.35)] sm:h-24 sm:w-24">
               <img
-                src="/pwa-192x192.png"
+                src="/ela-192x192.png"
                 alt="Egyptian League Arena"
                 className="h-full w-full object-cover"
               />

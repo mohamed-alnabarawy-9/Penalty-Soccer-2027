@@ -43,9 +43,8 @@ jobs:
             printf '{\n  "appId": "com.nabraawy.egyptianleaguearena",\n  "appName": "Egyptian League Arena",\n  "webDir": "dist"\n}\n' > capacitor.config.json
           fi
 
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          rm -rf android
+          npx cap add android
 
           npx cap sync android
           if [ -n "$ANDROID_HOME" ]; then
@@ -59,7 +58,7 @@ jobs:
           command -v convert >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y imagemagick)
 
           RES_DIR="android/app/src/main/res"
-          APP_ICON="public/pwa-512x512.png"
+          APP_ICON="public/ela-512x512.png"
           APP_HERO="public/assets/aistudio/1796232751936_96a7b74b.jpg"
 
           if [ -f "$APP_ICON" ]; then

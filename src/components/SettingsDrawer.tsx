@@ -300,7 +300,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 <span>{t.gameInfoLabel}</span>
               </div>
               <img
-                src="/pwa-192x192.png"
+                src="/ela-192x192.png"
                 alt={t.title}
                 className="h-8 w-8 rounded-lg border border-[#d4af37]/65 object-cover"
               />
