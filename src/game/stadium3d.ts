@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { BallOption, DiveDirection, EgyptianClub, WeatherType } from '../types/game';
 import {
+  CUSTOM_MODELS_UPDATED_EVENT,
+  CustomModelRole,
+  loadEffectiveCustomModel,
+} from '../utils/modelStorage';
+import {
   BALL_RADIUS,
   GOAL_DEPTH,
   GOAL_H,
@@ -9,6 +14,24 @@ import {
   PENALTY_Z,
   PenaltyEngine,
 } from './engine';
+
+interface CustomCharacterController {
+  role: CustomModelRole;
+  wrapper: THREE.Group;
+  mixer: THREE.AnimationMixer;
+  actions: {
+    idle?: THREE.AnimationAction;
+    run?: THREE.AnimationAction;
+    primary?: THREE.AnimationAction;
+    celebrate?: THREE.AnimationAction;
+  };
+  bones: THREE.Bone[];
+  anchorBone: THREE.Bone | null;
+  kickingFootBone: THREE.Bone | null;
+  primaryImpactFrac: number;
+  activeKey: string;
+  naturalDiveWorldSign: -1 | 0 | 1;
+}
 
 interface PlayerRig {
   root: THREE.Group;
@@ -88,6 +111,7 @@ export class Stadium3DRenderer {
   private sharedBootMat: THREE.MeshStandardMaterial;
   private sharedRigGeos: SharedRigGeos;
 
+  private ballPivot: THREE.Group;
   private ballMesh: THREE.Mesh;
   private ballShadow: THREE.Mesh;
   private ballMat: THREE.MeshStandardMaterial;
@@ -140,7 +164,6 @@ export class Stadium3DRenderer {
     DiveDirection,
     { group: THREE.Group; fillMat: THREE.MeshBasicMaterial; edgeMat: THREE.LineBasicMaterial }
   > = new Map();
-  private diveZoneLight!: THREE.PointLight;
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
@@ -163,11 +186,20 @@ export class Stadium3DRenderer {
   // Reusable math objects (Zero-GC per frame)
   private tempObj = new THREE.Object3D();
   private tempVec = new THREE.Vector3();
+  private tempBox = new THREE.Box3();
   private aimStartVec = new THREE.Vector3();
   private aimEndVec = new THREE.Vector3();
   private aimDirVec = new THREE.Vector3();
   private aimMidVec = new THREE.Vector3();
   private upAxisVec = new THREE.Vector3(0, 1, 0);
+  private forwardAxisVec = new THREE.Vector3(0, 0, -1);
+  private tempColor = new THREE.Color();
+  private lastNetActive = true;
+
+  private strikerCustom: CustomCharacterController | null = null;
+  private keeperCustom: CustomCharacterController | null = null;
+  private customModelLoadSeq = { shooter: 0, keeper: 0 };
+  private onCustomModelsUpdatedBound: () => void;
 
   private isSoftwareGl = false;
   private disposed = false;
@@ -204,7 +236,7 @@ export class Stadium3DRenderer {
     this.renderer.setPixelRatio(
       this.isSoftwareGl
         ? 1
-        : Math.min(window.devicePixelRatio || 1, isTouchMobile ? 1.5 : 1.75)
+        : Math.min(window.devicePixelRatio || 1, isTouchMobile ? 1.15 : 1.65)
     );
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -262,9 +294,11 @@ export class Stadium3DRenderer {
       roughness: 0.26,
       metalness: 0.08,
     });
+    this.ballPivot = new THREE.Group();
     this.ballMesh = new THREE.Mesh(ballGeo, this.ballMat);
     this.ballMesh.castShadow = true;
-    this.scene.add(this.ballMesh);
+    this.ballPivot.add(this.ballMesh);
+    this.scene.add(this.ballPivot);
 
     this.ballShadow = new THREE.Mesh(
       new THREE.CircleGeometry(BALL_RADIUS * 1.55, 16),
@@ -529,6 +563,373 @@ export class Stadium3DRenderer {
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
+
+    this.onCustomModelsUpdatedBound = () => {
+      void this.loadCustomModels();
+    };
+    window.addEventListener(CUSTOM_MODELS_UPDATED_EVENT, this.onCustomModelsUpdatedBound);
+    void this.loadCustomModels();
+  }
+
+  private disposeCustomCharacter(role: CustomModelRole) {
+    const ctrl = role === 'shooter' ? this.strikerCustom : this.keeperCustom;
+    const rig = role === 'shooter' ? this.strikerRig : this.keeperRig;
+    if (ctrl) {
+      ctrl.mixer.stopAllAction();
+      ctrl.wrapper.parent?.remove(ctrl.wrapper);
+      ctrl.wrapper.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose?.();
+        if (Array.isArray(mesh.material)) {
+          mesh.material.forEach((m) => m.dispose?.());
+        } else {
+          mesh.material?.dispose?.();
+        }
+      });
+    }
+    if (role === 'shooter') this.strikerCustom = null;
+    else this.keeperCustom = null;
+    rig.hips.visible = true;
+  }
+
+  private async loadCustomModels() {
+    await Promise.all([
+      this.loadCustomRole('shooter'),
+      this.loadCustomRole('keeper'),
+    ]);
+  }
+
+  private async loadCustomRole(role: CustomModelRole) {
+    const seq = ++this.customModelLoadSeq[role];
+    try {
+      const loaded = await loadEffectiveCustomModel(role);
+      if (this.disposed || seq !== this.customModelLoadSeq[role]) return;
+      if (!loaded) {
+        this.disposeCustomCharacter(role);
+        return;
+      }
+
+      let modelRoot: THREE.Object3D;
+      let animations: THREE.AnimationClip[] = [];
+
+      if (loaded.format === 'glb') {
+        const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+        const loader = new GLTFLoader();
+        const gltf = await loader.parseAsync(loaded.data, '');
+        modelRoot = gltf.scene;
+        animations = gltf.animations || [];
+      } else {
+        const { FBXLoader } = await import('three/examples/jsm/loaders/FBXLoader.js');
+        const loader = new FBXLoader();
+        const fbx = loader.parse(loaded.data, '');
+        modelRoot = fbx;
+        animations = fbx.animations || [];
+      }
+
+      if (this.disposed || seq !== this.customModelLoadSeq[role]) return;
+
+      // Normalize scale, floor grounding (y=0), centering (x/z=0) & forward alignment (-Z)
+      modelRoot.updateMatrixWorld(true);
+      const rawBox = new THREE.Box3().setFromObject(modelRoot);
+      const rawSize = new THREE.Vector3();
+      rawBox.getSize(rawSize);
+      const targetHeight = role === 'keeper' ? 1.86 : 1.82;
+      const scale =
+        rawSize.y > 0.001 && Number.isFinite(rawSize.y) ? targetHeight / rawSize.y : 1;
+
+      const inner = new THREE.Group();
+      inner.add(modelRoot);
+      modelRoot.scale.multiplyScalar(scale);
+      modelRoot.rotation.y = Math.PI;
+      inner.updateMatrixWorld(true);
+
+      const scaledBox = new THREE.Box3().setFromObject(inner);
+      const scaledCenter = new THREE.Vector3();
+      scaledBox.getCenter(scaledCenter);
+      modelRoot.position.x -= scaledCenter.x;
+      modelRoot.position.z -= scaledCenter.z;
+      modelRoot.position.y -= scaledBox.min.y;
+
+      const bones: THREE.Bone[] = [];
+      const shadowsOn = this.renderer.shadowMap.enabled;
+      inner.traverse((obj) => {
+        if ((obj as THREE.Bone).isBone) {
+          bones.push(obj as THREE.Bone);
+        }
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = shadowsOn;
+          mesh.receiveShadow = shadowsOn;
+          mesh.frustumCulled = false;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            if (!m) continue;
+            const stdMat = m as THREE.MeshStandardMaterial;
+            if (stdMat.map) stdMat.map.anisotropy = 1;
+            if (role === 'keeper') {
+              m.side = THREE.DoubleSide;
+            }
+          }
+        }
+      });
+
+      const anchorBone =
+        bones.find((b) => /(hips|pelvis|bip01_pelvis|bip01$|root|waist|com)/i.test(b.name)) ||
+        bones[0] ||
+        null;
+
+      const pinClipRootMotion = (clip: THREE.AnimationClip) => {
+        const minMovingSpan = Math.max(0.05, rawSize.y * 0.035);
+        for (const track of clip.tracks) {
+          if (
+            !(track instanceof THREE.VectorKeyframeTrack) ||
+            !track.name.endsWith('.position')
+          ) {
+            continue;
+          }
+          const vals = track.values;
+          if (vals.length < 6) continue;
+          const nodeName = track.name.replace(/\.position$/i, '');
+          const isRootName =
+            /(hip|pelvis|root|armature|bip|body|character|scene|gltf|object|node|com|waist)/i.test(
+              nodeName
+            );
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minZ = Infinity;
+          let maxZ = -Infinity;
+          for (let i = 0; i < vals.length; i += 3) {
+            if (vals[i] < minX) minX = vals[i];
+            if (vals[i] > maxX) maxX = vals[i];
+            if (vals[i + 2] < minZ) minZ = vals[i + 2];
+            if (vals[i + 2] > maxZ) maxZ = vals[i + 2];
+          }
+          const spanXZ = Math.max(maxX - minX, maxZ - minZ);
+          if (isRootName || spanXZ >= minMovingSpan) {
+            const x0 = vals[0];
+            const y0 = vals[1];
+            const z0 = vals[2];
+            const minSafeY = y0 >= 0 ? Math.max(0.05, y0 * 0.35) : y0;
+            for (let i = 0; i < vals.length; i += 3) {
+              vals[i] = x0;
+              vals[i + 1] = Math.max(minSafeY, vals[i + 1]);
+              vals[i + 2] = z0;
+            }
+          }
+        }
+      };
+
+      const sanitizedAnimations = animations.map((clip) => clip.clone());
+      let naturalDiveWorldSign: -1 | 0 | 1 = 0;
+
+      const mixer = new THREE.AnimationMixer(modelRoot);
+      const findClip = (re: RegExp) =>
+        sanitizedAnimations.find((c) => re.test(c.name || '')) || null;
+
+      const idleClip = findClip(/idle|stand|breath|ready|wait/i);
+      const runClip = findClip(/run|sprint|walk|jog/i);
+      const celebrateClip = findClip(/celebrat|victory|win|cheer|siu/i);
+      const primaryClip =
+        role === 'shooter'
+          ? findClip(/kick|shoot|strike|shot|penalty/i) ||
+            sanitizedAnimations[0] ||
+            null
+          : findClip(/dive|save|catch|jump|block|keeper/i) ||
+            sanitizedAnimations[0] ||
+            null;
+
+      // Measure true keeper dive direction BEFORE pinning root XZ motion
+      if (role === 'keeper' && primaryClip && primaryClip.duration > 0.1 && bones.length > 0) {
+        const probeClipAct = mixer.clipAction(primaryClip);
+        probeClipAct.enabled = true;
+        probeClipAct.setEffectiveWeight(1);
+        probeClipAct.setEffectiveTimeScale(1);
+        probeClipAct.play();
+
+        mixer.setTime(0);
+        inner.updateMatrixWorld(true);
+        const startPosX = anchorBone
+          ? this.tempVec.setFromMatrixPosition(anchorBone.matrixWorld).x
+          : 0;
+
+        mixer.setTime(primaryClip.duration * 0.5);
+        inner.updateMatrixWorld(true);
+        const upperBones = bones.filter((b) =>
+          /(head|neck|spine|chest|hand|shoulder|hips|pelvis)/i.test(b.name)
+        );
+        const sampleSet = upperBones.length > 0 ? upperBones : bones;
+        let sumX = 0;
+        for (const sb of sampleSet) {
+          sumX += this.tempVec.setFromMatrixPosition(sb.matrixWorld).x;
+        }
+        const midAvgInnerX = sumX / sampleSet.length;
+        // Inside keeperRig.root (rotation.y = Math.PI), World X = -inner X
+        const worldDx = -(midAvgInnerX - startPosX);
+        if (Math.abs(worldDx) > 0.08) {
+          naturalDiveWorldSign = worldDx > 0 ? 1 : -1;
+        }
+        probeClipAct.stop();
+        mixer.setTime(0);
+      }
+
+      for (const c of sanitizedAnimations) {
+        pinClipRootMotion(c);
+      }
+
+      const makeAction = (clip: THREE.AnimationClip | null, once = false) => {
+        if (!clip) return undefined;
+        const act = mixer.clipAction(clip);
+        if (once) {
+          act.setLoop(THREE.LoopOnce, 1);
+          act.clampWhenFinished = true;
+        }
+        return act;
+      };
+
+      const actions = {
+        idle: makeAction(idleClip, false),
+        run: makeAction(runClip, false),
+        primary: makeAction(primaryClip, true),
+        celebrate: makeAction(celebrateClip, false),
+      };
+
+      // Auto-calibrate exact ball-strike timestamp (shooter) on pinned clip
+      // Note: modelRoot.rotation.y = Math.PI rotates character to face -Z (toward goal),
+      // so kicking foot moves from +Z (backswing windup) rapidly toward -Z (ball impact)!
+      let primaryImpactFrac = 0.55;
+      let kickingFootBone: THREE.Bone | null = null;
+      if (role === 'shooter' && actions.primary && primaryClip && primaryClip.duration > 0.1 && bones.length > 0) {
+        const probeAct = actions.primary;
+        probeAct.enabled = true;
+        probeAct.setEffectiveWeight(1);
+        probeAct.setEffectiveTimeScale(1);
+        probeAct.play();
+
+        const footBones = bones.filter((b) => /foot|toe|ankle/i.test(b.name));
+        const trackBones =
+          footBones.length > 0
+            ? footBones
+            : bones.filter((b) => /calf|shin|lowerleg|leg/i.test(b.name));
+        if (trackBones.length > 0) {
+          const steps = 30;
+          let bestIdx = 0;
+          let bestRange = -1;
+          const zCurves: number[][] = trackBones.map(() => []);
+          for (let s = 0; s <= steps; s++) {
+            const sampleT = (s / steps) * primaryClip.duration;
+            mixer.setTime(sampleT);
+            inner.updateMatrixWorld(true);
+            for (let bi = 0; bi < trackBones.length; bi++) {
+              this.tempVec.setFromMatrixPosition(trackBones[bi].matrixWorld);
+              zCurves[bi].push(this.tempVec.z);
+            }
+          }
+          for (let bi = 0; bi < trackBones.length; bi++) {
+            const zs = zCurves[bi];
+            const range = Math.max(...zs) - Math.min(...zs);
+            if (range > bestRange) {
+              bestRange = range;
+              bestIdx = bi;
+            }
+          }
+          kickingFootBone = trackBones[bestIdx] || null;
+          if (bestRange > 0.12) {
+            const zs = zCurves[bestIdx];
+            // Windup peak is MAX +Z (furthest back behind ball)
+            let windupIdx = 0;
+            let maxBackZ = zs[0];
+            const searchEnd = Math.floor(steps * 0.78);
+            for (let s = 0; s <= searchEnd; s++) {
+              if (zs[s] > maxBackZ) {
+                maxBackZ = zs[s];
+                windupIdx = s;
+              }
+            }
+            // Peak forward whip velocity toward -Z (goal) right after backswing
+            let peakForwardVel = -Infinity;
+            let strikeStep = Math.round(steps * 0.55);
+            for (let s = Math.max(1, windupIdx + 1); s < steps; s++) {
+              const forwardVel = -(zs[s] - zs[s - 1]);
+              if (forwardVel > peakForwardVel) {
+                peakForwardVel = forwardVel;
+                strikeStep = s;
+              }
+            }
+            primaryImpactFrac = Math.max(0.22, Math.min(0.84, strikeStep / steps));
+          }
+        }
+
+        probeAct.stop();
+        mixer.setTime(0);
+      }
+
+      this.disposeCustomCharacter(role);
+      const rig = role === 'shooter' ? this.strikerRig : this.keeperRig;
+      rig.hips.visible = false;
+      rig.root.add(inner);
+
+      const ctrl: CustomCharacterController = {
+        role,
+        wrapper: inner,
+        mixer,
+        actions,
+        bones,
+        anchorBone,
+        kickingFootBone,
+        primaryImpactFrac,
+        activeKey: '',
+        naturalDiveWorldSign,
+      };
+
+      if (actions.idle) {
+        actions.idle.play();
+        ctrl.activeKey = 'idle';
+      } else if (actions.primary) {
+        actions.primary.play();
+        actions.primary.paused = true;
+        actions.primary.time = 0;
+        ctrl.activeKey = 'hold';
+      }
+
+      if (role === 'shooter') this.strikerCustom = ctrl;
+      else this.keeperCustom = ctrl;
+    } catch (err) {
+      console.warn(`Custom 3D model (${role}) fallback to default:`, err);
+      this.disposeCustomCharacter(role);
+    }
+  }
+
+  private switchCustomAction(
+    ctrl: CustomCharacterController,
+    key: string,
+    target?: THREE.AnimationAction,
+    opts?: { reset?: boolean; pausedAtStart?: boolean; timeScale?: number; startTime?: number }
+  ) {
+    if (ctrl.activeKey === key) return;
+    ctrl.activeKey = key;
+    const all = [
+      ctrl.actions.idle,
+      ctrl.actions.run,
+      ctrl.actions.primary,
+      ctrl.actions.celebrate,
+    ];
+    for (const a of all) {
+      if (a && a !== target) a.fadeOut(0.12);
+    }
+    if (!target) return;
+    target.enabled = true;
+    target.setEffectiveTimeScale(opts?.timeScale ?? 1);
+    target.setEffectiveWeight(1);
+    if (opts?.reset || typeof opts?.startTime === 'number') {
+      target.reset();
+    }
+    target.paused = Boolean(opts?.pausedAtStart);
+    if (opts?.pausedAtStart) {
+      target.time = 0;
+    } else if (typeof opts?.startTime === 'number') {
+      target.time = opts.startTime;
+    }
+    target.fadeIn(opts?.pausedAtStart ? 0.05 : 0.12).play();
   }
 
   private setupLightingAndSky() {
@@ -982,9 +1383,8 @@ export class Stadium3DRenderer {
 
   private buildCrowdInstances(): THREE.InstancedMesh {
     const geo = new THREE.CapsuleGeometry(0.19, 0.36, 3, 6);
-    const mat = new THREE.MeshStandardMaterial({
-      roughness: 0.78,
-      metalness: 0.04,
+    const mat = new THREE.MeshLambertMaterial({
+      color: '#ffffff',
     });
 
     const positions: {
@@ -1427,11 +1827,6 @@ export class Stadium3DRenderer {
       this.scene.add(group);
       this.diveZoneMeshes.set(zc.dir, { group, fillMat, edgeMat });
     }
-
-    // Blue corner illumination light when goalkeeper selects a save zone
-    this.diveZoneLight = new THREE.PointLight('#38bdf8', 0, 6.2, 1.4);
-    this.diveZoneLight.position.set(0, 1.25, 0.65);
-    this.scene.add(this.diveZoneLight);
   }
 
   private createSharedRigGeos(): SharedRigGeos {
@@ -1992,10 +2387,11 @@ export class Stadium3DRenderer {
         dt
       );
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.lerp(this.introAccentColor.clone().multiplyScalar(0.14), Math.min(1, dt * 3));
+        this.tempColor.copy(this.introAccentColor).multiplyScalar(0.14);
+        this.scene.fog.color.lerp(this.tempColor, Math.min(1, dt * 3));
       }
     } else {
-      // Focused Night Stadium Floodlights + Weather Atmosphere
+      // Focused Night Stadium Floodlights + Weather Atmosphere (Zero-GC color lerp)
       const w = engine.weather;
       const targetHemi =
         w === 'cold' || w === 'snow' ? '#60a5fa' : w === 'foggy' ? '#64748b' : '#3b6cb7';
@@ -2006,13 +2402,13 @@ export class Stadium3DRenderer {
       const targetFogDensity =
         w === 'foggy' ? 0.024 : w === 'rain' ? 0.012 : w === 'snow' ? 0.013 : 0.0072;
 
-      this.hemiLight.color.lerp(new THREE.Color(targetHemi), Math.min(1, dt * 5));
+      this.hemiLight.color.lerp(this.tempColor.set(targetHemi), Math.min(1, dt * 5));
       this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, w === 'foggy' ? 0.62 : 0.54, 5, dt);
-      this.rimLight.color.lerp(new THREE.Color('#38bdf8'), Math.min(1, dt * 5));
+      this.rimLight.color.lerp(this.tempColor.set('#38bdf8'), Math.min(1, dt * 5));
       this.rimLight.intensity = THREE.MathUtils.damp(this.rimLight.intensity, 0.78, 5, dt);
-      this.keyLight.color.lerp(new THREE.Color(targetKey), Math.min(1, dt * 5));
+      this.keyLight.color.lerp(this.tempColor.set(targetKey), Math.min(1, dt * 5));
       this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, w === 'foggy' ? 1.32 : 1.58, 5, dt);
-      this.ledMat.emissive.lerp(new THREE.Color('#3b82f6'), Math.min(1, dt * 5));
+      this.ledMat.emissive.lerp(this.tempColor.set('#3b82f6'), Math.min(1, dt * 5));
       this.ledMat.emissiveIntensity = 0.88;
       this.renderer.toneMappingExposure = THREE.MathUtils.damp(
         this.renderer.toneMappingExposure,
@@ -2021,7 +2417,7 @@ export class Stadium3DRenderer {
         dt
       );
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.lerp(new THREE.Color(targetFogColor), Math.min(1, dt * 5));
+        this.scene.fog.color.lerp(this.tempColor.set(targetFogColor), Math.min(1, dt * 5));
         this.scene.fog.density = THREE.MathUtils.damp(this.scene.fog.density, targetFogDensity, 4, dt);
       }
     }
@@ -2132,71 +2528,90 @@ export class Stadium3DRenderer {
     cMat.opacity = Math.max(0, Math.min(1, engine.curtainAlpha));
     this.curtainMesh.visible = cMat.opacity > 0.01;
 
-    // 4. Synchronized Deformable Back + Roof + Side Nets
-    const cols = engine.netCols;
-    const rows = engine.netRows;
-    const depthSegs = 6;
-    const backPosAttr = this.backNetGeo.getAttribute('position') as THREE.BufferAttribute;
-    for (let i = 0; i < engine.netNodes.length; i++) {
-      const node = engine.netNodes[i];
-      backPosAttr.setXYZ(
-        i,
-        node.baseX + node.dispX,
-        node.baseY + node.dispY,
-        node.baseZ + node.dispZ
-      );
-    }
-    backPosAttr.needsUpdate = true;
-
-    const roofPosAttr = this.roofNetGeo.getAttribute('position') as THREE.BufferAttribute;
-    const topRowOffset = (rows - 1) * cols;
-    for (let d = 0; d < depthSegs; d++) {
-      const k = d / (depthSegs - 1);
-      const easeK = Math.sin(k * Math.PI * 0.5);
-      for (let c = 0; c < cols; c++) {
-        const topNode = engine.netNodes[topRowOffset + c];
-        const idx = d * cols + c;
-        roofPosAttr.setXYZ(
-          idx,
-          topNode.baseX + topNode.dispX * easeK,
-          GOAL_H + topNode.dispY * easeK,
-          -GOAL_DEPTH * k + topNode.dispZ * easeK
-        );
+    // 4. Synchronized Deformable Back + Roof + Side Nets (skip idle GPU uploads when net is still)
+    let netActive = engine.hitGoalNetThisShot;
+    if (!netActive) {
+      for (let i = 0; i < engine.netNodes.length; i++) {
+        const n = engine.netNodes[i];
+        if (
+          Math.abs(n.dispZ) > 0.0015 ||
+          Math.abs(n.dispX) > 0.0015 ||
+          Math.abs(n.velZ) > 0.005
+        ) {
+          netActive = true;
+          break;
+        }
       }
     }
-    roofPosAttr.needsUpdate = true;
+    if (netActive || this.lastNetActive) {
+      this.lastNetActive = netActive;
+      const cols = engine.netCols;
+      const rows = engine.netRows;
+      const depthSegs = 6;
+      const backPosAttr = this.backNetGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < engine.netNodes.length; i++) {
+        const node = engine.netNodes[i];
+        backPosAttr.setXYZ(
+          i,
+          node.baseX + node.dispX,
+          node.baseY + node.dispY,
+          node.baseZ + node.dispZ
+        );
+      }
+      backPosAttr.needsUpdate = true;
 
-    const leftPosAttr = this.leftSideNetGeo.getAttribute('position') as THREE.BufferAttribute;
-    const rightPosAttr = this.rightSideNetGeo.getAttribute('position') as THREE.BufferAttribute;
-    for (let r = 0; r < rows; r++) {
-      const leftNode = engine.netNodes[r * cols];
-      const rightNode = engine.netNodes[r * cols + (cols - 1)];
+      const roofPosAttr = this.roofNetGeo.getAttribute('position') as THREE.BufferAttribute;
+      const topRowOffset = (rows - 1) * cols;
       for (let d = 0; d < depthSegs; d++) {
         const k = d / (depthSegs - 1);
         const easeK = Math.sin(k * Math.PI * 0.5);
-        const idx = r * depthSegs + d;
-        leftPosAttr.setXYZ(
-          idx,
-          -GOAL_HALF_W + leftNode.dispX * easeK,
-          leftNode.baseY + leftNode.dispY * easeK,
-          -GOAL_DEPTH * k + leftNode.dispZ * easeK
-        );
-        rightPosAttr.setXYZ(
-          idx,
-          GOAL_HALF_W + rightNode.dispX * easeK,
-          rightNode.baseY + rightNode.dispY * easeK,
-          -GOAL_DEPTH * k + rightNode.dispZ * easeK
-        );
+        for (let c = 0; c < cols; c++) {
+          const topNode = engine.netNodes[topRowOffset + c];
+          const idx = d * cols + c;
+          roofPosAttr.setXYZ(
+            idx,
+            topNode.baseX + topNode.dispX * easeK,
+            GOAL_H + topNode.dispY * easeK,
+            -GOAL_DEPTH * k + topNode.dispZ * easeK
+          );
+        }
       }
-    }
-    leftPosAttr.needsUpdate = true;
-    rightPosAttr.needsUpdate = true;
+      roofPosAttr.needsUpdate = true;
 
-    // 5. Fast Instanced Crowd & Egyptian Flags Animation
+      const leftPosAttr = this.leftSideNetGeo.getAttribute('position') as THREE.BufferAttribute;
+      const rightPosAttr = this.rightSideNetGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let r = 0; r < rows; r++) {
+        const leftNode = engine.netNodes[r * cols];
+        const rightNode = engine.netNodes[r * cols + (cols - 1)];
+        for (let d = 0; d < depthSegs; d++) {
+          const k = d / (depthSegs - 1);
+          const easeK = Math.sin(k * Math.PI * 0.5);
+          const idx = r * depthSegs + d;
+          leftPosAttr.setXYZ(
+            idx,
+            -GOAL_HALF_W + leftNode.dispX * easeK,
+            leftNode.baseY + leftNode.dispY * easeK,
+            -GOAL_DEPTH * k + leftNode.dispZ * easeK
+          );
+          rightPosAttr.setXYZ(
+            idx,
+            GOAL_HALF_W + rightNode.dispX * easeK,
+            rightNode.baseY + rightNode.dispY * easeK,
+            -GOAL_DEPTH * k + rightNode.dispZ * easeK
+          );
+        }
+      }
+      leftPosAttr.needsUpdate = true;
+      rightPosAttr.needsUpdate = true;
+    }
+
+    // 5. Fast Instanced Crowd & Egyptian Flags Animation (throttled for 60fps mobile stability)
     const t = engine.crowdTime;
     const excite = engine.crowdExcitement;
-    this.crowdFrameTick = (this.crowdFrameTick + 1) % 2;
-    if (excite > 0.06 || this.crowdFrameTick === 0) {
+    this.crowdFrameTick = (this.crowdFrameTick + 1) % 3;
+    const updateCrowdNow =
+      excite > 0.06 ? this.crowdFrameTick !== 2 : this.crowdFrameTick === 0;
+    if (updateCrowdNow) {
       const arr = this.crowdMesh.instanceMatrix.array as Float32Array;
       const speed = 3.2 + excite * 6.5;
       const amp = 0.05 + excite * 0.34;
@@ -2208,7 +2623,7 @@ export class Stadium3DRenderer {
       this.crowdMesh.instanceMatrix.needsUpdate = true;
     }
 
-    if (this.handFlagInst && (isIntro || excite > 0.06 || this.crowdFrameTick === 0)) {
+    if (this.handFlagInst && updateCrowdNow) {
       for (let i = 0; i < this.handFlagBase.length; i++) {
         const fp = this.handFlagBase[i];
         this.tempObj.position.set(fp.x, fp.y, fp.z);
@@ -2256,12 +2671,24 @@ export class Stadium3DRenderer {
       }
     }
 
-    // 7. Ball Position, Rotation & Shot Tracer Trail
-    this.ballMesh.position.set(
+    // 7. Ball Position, Compression Contact Impulse, Rotation & Shot Tracer Trail
+    this.ballPivot.position.set(
       engine.ballPos.x,
       engine.ballPos.y,
       engine.ballPos.z
     );
+    if (engine.ballCompression > 0.002) {
+      this.aimDirVec
+        .set(engine.ballImpactDir.x, engine.ballImpactDir.y, engine.ballImpactDir.z)
+        .normalize();
+      this.ballPivot.quaternion.setFromUnitVectors(this.forwardAxisVec, this.aimDirVec);
+      const comp = engine.ballCompression;
+      const bulge = 1 + comp * 0.45;
+      this.ballPivot.scale.set(bulge, bulge, 1 - comp);
+    } else {
+      this.ballPivot.quaternion.identity();
+      this.ballPivot.scale.set(1, 1, 1);
+    }
     this.ballMesh.rotation.set(
       engine.ballRot.x,
       engine.ballRot.y,
@@ -2575,25 +3002,15 @@ export class Stadium3DRenderer {
         engine.phase === 'running' ||
         engine.phase === 'ball_flight');
 
-    const glowAlpha = 0.52 + Math.sin(t * 7.5) * 0.1;
-    let activeZonePos: THREE.Vector3 | null = null;
+    const glowAlpha = 0.56 + Math.sin(t * 7.5) * 0.12;
     this.diveZoneMeshes.forEach((entry, dir) => {
       const active = showDiveHighlight && engine.preselectedDive === dir;
       entry.group.visible = active;
       if (active) {
         entry.fillMat.opacity = glowAlpha;
         entry.edgeMat.opacity = 1.0;
-        activeZonePos = entry.group.position;
       }
     });
-
-    if (activeZonePos) {
-      const p = activeZonePos as THREE.Vector3;
-      this.diveZoneLight.position.set(p.x, p.y, 0.65);
-      this.diveZoneLight.intensity = 5.5 + Math.sin(t * 7.5) * 1.2;
-    } else {
-      this.diveZoneLight.intensity = 0;
-    }
 
     // 11. Render WebGL Scene
     this.renderer.render(this.scene, this.camera);
@@ -2619,18 +3036,323 @@ export class Stadium3DRenderer {
     }
   }
 
+  private applyWorldOffsetToWrapper(
+    wrapper: THREE.Group,
+    rootYaw: number,
+    worldDx: number,
+    worldDy: number,
+    worldDz: number
+  ) {
+    const cosY = Math.cos(rootYaw);
+    const sinY = Math.sin(rootYaw);
+    wrapper.position.x += worldDx * cosY - worldDz * sinY;
+    wrapper.position.z += worldDx * sinY + worldDz * cosY;
+    wrapper.position.y += worldDy;
+  }
+
+  private enforceCustomCharacterBounds(
+    ctrl: CustomCharacterController,
+    root: THREE.Group,
+    opts: {
+      anchorXZ: boolean;
+      bodyClearance: number;
+      minWorldX?: number;
+      maxWorldX?: number;
+      minWorldZ?: number;
+      maxWorldZ?: number;
+    }
+  ) {
+    root.updateMatrixWorld(true);
+    const yaw = root.rotation.y;
+
+    // 1. Strip ANY residual animation XZ root-motion drift by locking character anchor back to root.position
+    if (opts.anchorXZ) {
+      let curAnchorX = root.position.x;
+      let curAnchorZ = root.position.z;
+      if (ctrl.anchorBone) {
+        this.tempVec.setFromMatrixPosition(ctrl.anchorBone.matrixWorld);
+        curAnchorX = this.tempVec.x;
+        curAnchorZ = this.tempVec.z;
+      } else if (ctrl.bones.length > 0) {
+        let sx = 0;
+        let sz = 0;
+        for (let i = 0; i < ctrl.bones.length; i++) {
+          this.tempVec.setFromMatrixPosition(ctrl.bones[i].matrixWorld);
+          sx += this.tempVec.x;
+          sz += this.tempVec.z;
+        }
+        curAnchorX = sx / ctrl.bones.length;
+        curAnchorZ = sz / ctrl.bones.length;
+      } else {
+        this.tempBox.setFromObject(ctrl.wrapper);
+        this.tempBox.getCenter(this.tempVec);
+        curAnchorX = this.tempVec.x;
+        curAnchorZ = this.tempVec.z;
+      }
+      const driftX = curAnchorX - root.position.x;
+      const driftZ = curAnchorZ - root.position.z;
+      if (Math.abs(driftX) > 0.005 || Math.abs(driftZ) > 0.005) {
+        this.applyWorldOffsetToWrapper(ctrl.wrapper, yaw, -driftX, 0, -driftZ);
+        root.updateMatrixWorld(true);
+      }
+    }
+
+    // 2. Hard-clamp world playzone X/Z boundaries & guarantee y >= 0 floor clearance
+    let worldShiftX = 0;
+    let worldShiftZ = 0;
+    let neededLift = 0;
+
+    if (ctrl.bones.length > 0) {
+      const footClearance = 0.03;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < ctrl.bones.length; i++) {
+        const b = ctrl.bones[i];
+        if (ctrl.bones.length > 4 && /^(armature|root|skeleton|scene_root)$/i.test(b.name)) {
+          continue;
+        }
+        this.tempVec.setFromMatrixPosition(b.matrixWorld);
+        const isFoot = /foot|toe|heel|ankle|sole/i.test(b.name);
+        const minAllowedY = isFoot ? footClearance : opts.bodyClearance;
+        const deficitY = minAllowedY - this.tempVec.y;
+        if (deficitY > neededLift) neededLift = deficitY;
+        if (this.tempVec.x < minX) minX = this.tempVec.x;
+        if (this.tempVec.x > maxX) maxX = this.tempVec.x;
+        if (this.tempVec.z < minZ) minZ = this.tempVec.z;
+        if (this.tempVec.z > maxZ) maxZ = this.tempVec.z;
+      }
+      if (opts.minWorldX !== undefined && minX < opts.minWorldX) {
+        worldShiftX = opts.minWorldX - minX;
+      } else if (opts.maxWorldX !== undefined && maxX > opts.maxWorldX) {
+        worldShiftX = opts.maxWorldX - maxX;
+      }
+      if (opts.minWorldZ !== undefined && minZ < opts.minWorldZ) {
+        worldShiftZ = opts.minWorldZ - minZ;
+      } else if (opts.maxWorldZ !== undefined && maxZ > opts.maxWorldZ) {
+        worldShiftZ = opts.maxWorldZ - maxZ;
+      }
+    } else {
+      this.tempBox.setFromObject(ctrl.wrapper);
+      if (this.tempBox.min.y < 0.02) {
+        neededLift = 0.02 - this.tempBox.min.y;
+      }
+      if (opts.minWorldX !== undefined && this.tempBox.min.x < opts.minWorldX) {
+        worldShiftX = opts.minWorldX - this.tempBox.min.x;
+      } else if (opts.maxWorldX !== undefined && this.tempBox.max.x > opts.maxWorldX) {
+        worldShiftX = opts.maxWorldX - this.tempBox.max.x;
+      }
+      if (opts.minWorldZ !== undefined && this.tempBox.min.z < opts.minWorldZ) {
+        worldShiftZ = opts.minWorldZ - this.tempBox.min.z;
+      } else if (opts.maxWorldZ !== undefined && this.tempBox.max.z > opts.maxWorldZ) {
+        worldShiftZ = opts.maxWorldZ - this.tempBox.max.z;
+      }
+    }
+
+    if (neededLift > 0 || worldShiftX !== 0 || worldShiftZ !== 0) {
+      this.applyWorldOffsetToWrapper(ctrl.wrapper, yaw, worldShiftX, neededLift, worldShiftZ);
+    }
+  }
+
   private poseStriker(engine: PenaltyEngine, dt: number) {
     const rig = this.strikerRig;
     rig.root.position.set(
       engine.strikerPos.x,
-      engine.strikerPos.y,
+      Math.max(0, engine.strikerPos.y),
       engine.strikerPos.z
     );
 
+    if (this.strikerCustom) {
+      const ctrl = this.strikerCustom;
+      const primary = ctrl.actions.primary;
+      const primaryDur = primary?.getClip().duration || 1.4;
+      const impactFrac = ctrl.primaryImpactFrac;
+      const impactTime = primaryDur * impactFrac;
+      // Trim excess pre-run jogging on long clips so striker plants & strikes cleanly at ball
+      const kickStartOffset = impactTime > 1.05 ? impactTime - 0.96 : 0;
+      const effectivePreImpact = Math.max(0.24, impactTime - kickStartOffset);
+      const strikeDur = engine.strikeDuration;
+      const shotAimX = engine.getShotTargetX();
+      const aimYawOffset = Math.max(
+        -0.28,
+        Math.min(0.28, -shotAimX * 0.055)
+      );
+
+      let targetYaw = -0.28 + engine.strikerBaseYaw;
+      let targetLeanX = 0;
+      let targetLeanZ = 0;
+      let targetLiftY = 0;
+
+      if (
+        engine.phase === 'prematch_vs' ||
+        engine.phase === 'prematch_lineups' ||
+        engine.phase === 'stadium_intro' ||
+        engine.phase === 'walk_up' ||
+        engine.phase === 'place_ball'
+      ) {
+        targetYaw = 0;
+        const isWalking =
+          (engine.phase === 'stadium_intro' && engine.stadiumIntroStep === 'pickup') ||
+          engine.phase === 'walk_up' ||
+          engine.phase === 'place_ball';
+        if (isWalking) {
+          targetLiftY = Math.abs(Math.sin(engine.strikerKickCycle)) * 0.025;
+          targetLeanX = -engine.strikerBend * 0.4 - 0.04;
+        }
+        if (isWalking && ctrl.actions.run) {
+          this.switchCustomAction(ctrl, 'walk', ctrl.actions.run, { timeScale: 0.95 });
+        } else if (ctrl.actions.idle) {
+          this.switchCustomAction(ctrl, 'idle', ctrl.actions.idle);
+        } else if (primary) {
+          this.switchCustomAction(ctrl, 'hold', primary, {
+            reset: true,
+            pausedAtStart: true,
+          });
+        }
+      } else if (engine.phase === 'running') {
+        const isWindup = engine.strikerRunStage === 'kick_windup';
+        targetYaw =
+          -0.28 +
+          engine.strikerBaseYaw +
+          aimYawOffset * engine.strikerProgress +
+          (isWindup ? Math.max(0, engine.strikerStrikeSwing) * 0.11 : 0);
+        targetLeanX = isWindup ? 0.06 : -0.1;
+        targetLeanZ = isWindup ? 0.085 : 0.02;
+
+        const hasSeparateRun = Boolean(ctrl.actions.run);
+        const runSwitchFrac = hasSeparateRun
+          ? 0.54
+          : impactFrac < 0.36
+          ? Math.max(0.25, 1 - effectivePreImpact / strikeDur)
+          : 0;
+
+        if (engine.strikerProgress < runSwitchFrac) {
+          if (ctrl.actions.run) {
+            this.switchCustomAction(ctrl, 'run', ctrl.actions.run, { timeScale: 1.12 });
+          } else {
+            targetLiftY = Math.abs(Math.sin(engine.strikerKickCycle)) * 0.04;
+            targetLeanX = -0.14;
+            if (ctrl.actions.idle) {
+              this.switchCustomAction(ctrl, 'idle', ctrl.actions.idle);
+            } else if (primary) {
+              this.switchCustomAction(ctrl, 'hold', primary, {
+                reset: true,
+                pausedAtStart: true,
+              });
+            }
+          }
+        } else if (primary) {
+          const kickWindow = Math.max(0.24, strikeDur * (1 - runSwitchFrac));
+          const smoothSpeed = Math.max(
+            0.35,
+            Math.min(2.6, effectivePreImpact / kickWindow)
+          );
+          this.switchCustomAction(ctrl, 'kick_play', primary, {
+            reset: kickStartOffset === 0,
+            startTime: kickStartOffset > 0 ? kickStartOffset : undefined,
+            timeScale: smoothSpeed,
+          });
+          // Exact phase lock right before impact so custom boot strikes ball on exact launch millisecond
+          if (isWindup && engine.strikerProgress >= 0.74) {
+            const remaining = Math.max(0, (1 - engine.strikerProgress) * strikeDur);
+            const targetClipTime = Math.max(kickStartOffset, impactTime - remaining);
+            primary.time = THREE.MathUtils.lerp(primary.time, targetClipTime, 0.45);
+          }
+        }
+      } else if (engine.phase === 'ball_flight' || engine.phase === 'result') {
+        targetYaw = -0.16 + engine.strikerBaseYaw + aimYawOffset;
+        targetLeanZ = engine.phase === 'ball_flight' ? 0.095 : 0.03;
+        if (
+          engine.phase === 'result' &&
+          engine.playerReaction === 'celebrate' &&
+          ctrl.actions.celebrate
+        ) {
+          targetLeanZ = 0;
+          this.switchCustomAction(ctrl, 'celebrate', ctrl.actions.celebrate);
+        } else if (primary) {
+          if (ctrl.activeKey === 'kick_play') {
+            ctrl.activeKey = 'kick_follow';
+            primary.paused = false;
+            primary.setEffectiveTimeScale(1.0);
+          } else if (ctrl.activeKey !== 'kick_follow') {
+            this.switchCustomAction(ctrl, 'kick_follow', primary, {
+              startTime: impactTime,
+              timeScale: 1.0,
+            });
+          }
+          // Trim long post-kick jogging so striker settles after follow-through
+          const maxFollowTime = Math.min(primaryDur - 0.04, impactTime + 0.55);
+          if (primary.time >= maxFollowTime) {
+            primary.paused = true;
+          }
+        } else if (engine.phase === 'result' && engine.playerReaction === 'celebrate') {
+          targetLiftY = Math.abs(Math.sin(engine.crowdTime * 7)) * 0.22;
+        }
+      } else if (engine.phase === 'winning_celebration') {
+        targetYaw = engine.matchWinner === 'player' ? 0.95 : -0.95;
+        if (ctrl.actions.celebrate) {
+          this.switchCustomAction(ctrl, 'win_celebrate', ctrl.actions.celebrate);
+        } else if (ctrl.actions.idle) {
+          this.switchCustomAction(ctrl, 'idle', ctrl.actions.idle);
+        } else {
+          targetLiftY = Math.abs(Math.sin(engine.crowdTime * 7.5)) * 0.24;
+        }
+      } else {
+        targetYaw = -0.28 + engine.strikerBaseYaw + aimYawOffset * 0.45;
+        if (ctrl.actions.idle) {
+          this.switchCustomAction(ctrl, 'idle', ctrl.actions.idle);
+        } else if (primary) {
+          this.switchCustomAction(ctrl, 'hold', primary, {
+            reset: true,
+            pausedAtStart: true,
+          });
+        }
+      }
+
+      ctrl.wrapper.position.set(0, Math.max(0, targetLiftY), 0);
+      ctrl.wrapper.rotation.x = THREE.MathUtils.damp(ctrl.wrapper.rotation.x, targetLeanX, 14, dt);
+      ctrl.wrapper.rotation.z = THREE.MathUtils.damp(ctrl.wrapper.rotation.z, targetLeanZ, 14, dt);
+      rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, targetYaw, 14, dt);
+      ctrl.mixer.update(dt);
+      this.enforceCustomCharacterBounds(ctrl, rig.root, {
+        anchorXZ: true,
+        bodyClearance: 0.13,
+      });
+      if (ctrl.kickingFootBone) {
+        let contactWeight = 0;
+        if (engine.phase === 'running' && engine.strikerRunStage === 'kick_windup') {
+          contactWeight = Math.max(
+            0,
+            Math.min(1, (engine.strikerStageProgress - 0.5) / 0.42)
+          );
+        } else if (engine.phase === 'ball_flight') {
+          contactWeight = Math.max(0, 1 - engine.getPhaseTime() / 0.16);
+        }
+        if (contactWeight > 0.01) {
+          rig.root.updateMatrixWorld(true);
+          this.tempVec.setFromMatrixPosition(ctrl.kickingFootBone.matrixWorld);
+          const footDx = Math.max(-0.18, Math.min(0.18, engine.spotPos.x - this.tempVec.x));
+          const footDz = Math.max(
+            -0.14,
+            Math.min(0.14, engine.spotPos.z + BALL_RADIUS * 0.55 - this.tempVec.z)
+          );
+          this.applyWorldOffsetToWrapper(
+            ctrl.wrapper,
+            rig.root.rotation.y,
+            footDx * contactWeight,
+            0,
+            footDz * contactWeight
+          );
+        }
+      }
+      return;
+    }
+
     const t = engine.crowdTime;
 
-    // Neutral stance targets (angled left of ball for natural right-foot curved strike)
-    let rootRy = -0.22;
+    // Neutral stance targets (angled slightly left of ball for natural right-foot curved strike)
+    let rootRy = -0.28;
     let hipY = 0.94;
     let hipRx = 0;
     let hipRz = 0;
@@ -2717,9 +3439,9 @@ export class Stadium3DRenderer {
         // Quick realistic 1-step left sidestep opening up body angle while staying right in frame!
         const p = engine.strikerStageProgress;
         const stepArc = Math.sin(p * Math.PI);
-        rootRy = -0.2 - 0.14 * p + engine.strikerBaseYaw;
+        rootRy = -0.26 - 0.14 * p + engine.strikerBaseYaw;
         torsoRx = -0.07;
-        torsoRy = 0.1 * p;
+        torsoRy = 0.12 * p;
         hipRz = -0.07 * stepArc;
         lHipX = 0.14 + stepArc * 0.22;
         lHipZ = -0.22 - stepArc * 0.16;
@@ -2736,7 +3458,7 @@ export class Stadium3DRenderer {
         hipY = 0.92 + stepArc * 0.035;
       } else if (engine.strikerRunStage === 'sprint') {
         // Curved athletic acceleration sprint from left side toward the penalty spot
-        rootRy = -0.22 + engine.strikerBaseYaw;
+        rootRy = -0.28 + engine.strikerBaseYaw;
         const swing = Math.sin(engine.strikerKickCycle) * 0.64;
         torsoRx = -0.18;
         torsoRy = -Math.sin(engine.strikerKickCycle) * 0.08;
@@ -2752,13 +3474,13 @@ export class Stadium3DRenderer {
         rElX = 0.72;
         hipY = 0.92 + Math.abs(Math.sin(engine.strikerKickCycle)) * 0.05;
       } else {
-        // Stage 3: Left plant foot beside ball + natural left body lean + whip RIGHT leg across for curved strike!
+        // Stage 3: Left plant foot beside ball + natural curling body lean + whip RIGHT leg across!
         const s = engine.strikerStrikeSwing; // -1..+0.95
-        rootRy = -0.26 + engine.strikerBaseYaw;
+        rootRy = -0.30 + Math.max(0, s) * 0.12 + engine.strikerBaseYaw;
         hipY = 0.88;
-        hipRz = s > 0 ? 0.14 : -0.06;
+        hipRz = s > 0 ? 0.17 : -0.06;
         torsoRx = -0.06 + Math.max(0, s) * 0.18;
-        torsoRy = s * 0.26;
+        torsoRy = s * 0.28;
 
         // Left plant leg firmly planted left of the ball
         lHipX = 0.24;
@@ -2767,37 +3489,37 @@ export class Stadium3DRenderer {
 
         // Right kicking leg cocks back on s < 0 then whips cleanly across the ball on s > 0
         if (s < 0) {
-          rHipX = s * 1.08;
-          rKneeX = -0.94 * Math.abs(s) - 0.15;
+          rHipX = s * 1.1;
+          rKneeX = -0.95 * Math.abs(s) - 0.15;
           rHipZ = 0.08;
         } else {
-          rHipX = s * 1.05;
-          rKneeX = -0.18 - Math.max(0, 1 - s) * 0.35;
-          rHipZ = -s * 0.16;
+          rHipX = s * 1.08;
+          rKneeX = -0.16 - Math.max(0, 1 - s) * 0.35;
+          rHipZ = -s * 0.22;
         }
 
         // Counter-balance arms (left arm flares outward cleanly during right-foot whip)
         lShX = 0.28 + Math.max(0, s) * 0.2;
-        lShZ = -0.88;
-        rShX = -s * 0.44;
+        lShZ = -0.92;
+        rShX = -s * 0.46;
         rShZ = 0.52;
         lElX = 0.38;
         rElX = 0.46;
       }
     } else if (engine.phase === 'ball_flight') {
       dampRate = 12;
-      rootRy = -0.24 + engine.strikerBaseYaw;
-      hipRz = 0.1;
+      rootRy = -0.18 + engine.strikerBaseYaw;
+      hipRz = 0.12;
       torsoRx = 0.12;
-      torsoRy = 0.24;
+      torsoRy = 0.26;
       hipY = 0.92;
       lHipX = -0.14;
-      rHipX = 0.88;
-      rHipZ = -0.16;
+      rHipX = 0.94;
+      rHipZ = -0.22;
       lKneeX = -0.18;
       rKneeX = -0.22;
       lShX = 0.24;
-      lShZ = -0.82;
+      lShZ = -0.84;
       rShX = 0.22;
       rShZ = 0.58;
     } else if (engine.phase === 'winning_celebration') {
@@ -2928,9 +3650,9 @@ export class Stadium3DRenderer {
         rElX = 1.32;
       }
     } else {
-      // Crisp poised penalty readiness stance left of ball facing goal with subtle breathing
+      // Crisp poised penalty readiness stance slightly left of ball facing goal with subtle breathing
       const breathe = Math.sin(t * 3.5) * 0.02;
-      rootRy = -0.24 + engine.strikerBaseYaw;
+      rootRy = -0.28 + engine.strikerBaseYaw;
       hipY = 0.94 + breathe;
       torsoRx = -0.06;
       lHipX = 0.16;
@@ -2985,13 +3707,115 @@ export class Stadium3DRenderer {
 
   private poseKeeper(engine: PenaltyEngine, dt: number) {
     const rig = this.keeperRig;
-    rig.root.rotation.y = Math.PI;
+    const hasCustomAnim = Boolean(this.keeperCustom?.actions.primary);
+    const keeperRootY = hasCustomAnim
+      ? Math.max(0, engine.keeperPos.y * 0.66)
+      : Math.max(0, engine.keeperPos.y);
+
+    if (!this.keeperCustom) {
+      rig.root.rotation.y = Math.PI;
+    }
     rig.root.position.set(
       engine.keeperPos.x,
-      engine.keeperPos.y,
+      keeperRootY,
       engine.keeperPos.z
     );
 
+    if (this.keeperCustom) {
+      const ctrl = this.keeperCustom;
+      const primary = ctrl.actions.primary;
+      const primaryDur = primary?.getClip().duration || 1.3;
+      const peakDiveFrac = 0.48;
+      let targetMirrorX = 1;
+      let targetTiltZ = 0;
+      let targetYaw = Math.PI;
+
+      if (engine.phase === 'winning_celebration') {
+        const keeperWon =
+          (engine.role === 'save') === ((engine.matchWinner || 'player') === 'player');
+        if (keeperWon) {
+          targetYaw = engine.matchWinner === 'player' ? -0.95 : 0.95;
+        }
+        if (keeperWon && ctrl.actions.celebrate) {
+          this.switchCustomAction(ctrl, 'win_celebrate', ctrl.actions.celebrate);
+        } else if (ctrl.actions.idle) {
+          this.switchCustomAction(ctrl, 'idle', ctrl.actions.idle);
+        }
+      } else if (
+        engine.keeperDiveDir &&
+        (engine.phase === 'ball_flight' || engine.phase === 'result')
+      ) {
+        const dxTarget = engine.keeperTarget.x - engine.keeperDiveStartX;
+        const p = Math.min(1, engine.keeperDiveProgress);
+        if (Math.abs(dxTarget) >= 0.45) {
+          const desiredWorldSign = dxTarget > 0 ? 1 : -1;
+          targetYaw = Math.PI - desiredWorldSign * 0.16;
+          if (ctrl.naturalDiveWorldSign !== 0) {
+            targetMirrorX = desiredWorldSign === ctrl.naturalDiveWorldSign ? 1 : -1;
+            targetTiltZ = desiredWorldSign * 0.12 * Math.sin(p * Math.PI * 0.72);
+          } else {
+            targetTiltZ = desiredWorldSign * 0.48 * Math.sin(p * Math.PI * 0.72);
+          }
+        }
+
+        if (
+          engine.phase === 'result' &&
+          engine.getPhaseTime() >= 0.72 &&
+          engine.keeperReaction === 'celebrate' &&
+          ctrl.actions.celebrate
+        ) {
+          targetTiltZ = 0;
+          targetYaw = Math.PI;
+          this.switchCustomAction(ctrl, 'save_celebrate', ctrl.actions.celebrate);
+        } else if (primary) {
+          if (engine.phase === 'ball_flight') {
+            const estFlightDur = 0.36;
+            const diveSpeed = Math.max(
+              0.75,
+              Math.min(2.6, (primaryDur * peakDiveFrac) / estFlightDur)
+            );
+            this.switchCustomAction(ctrl, 'dive_play', primary, {
+              reset: true,
+              timeScale: diveSpeed,
+            });
+          } else if (ctrl.activeKey === 'dive_play') {
+            ctrl.activeKey = 'dive_land';
+            primary.paused = false;
+            primary.setEffectiveTimeScale(1.0);
+          } else if (ctrl.activeKey !== 'dive_land') {
+            this.switchCustomAction(ctrl, 'dive_land', primary, {
+              startTime: primaryDur * peakDiveFrac,
+              timeScale: 1.0,
+            });
+          }
+        }
+      } else if (ctrl.actions.idle) {
+        this.switchCustomAction(ctrl, 'idle', ctrl.actions.idle);
+      } else if (primary) {
+        this.switchCustomAction(ctrl, 'hold', primary, {
+          reset: true,
+          pausedAtStart: true,
+        });
+      }
+
+      ctrl.wrapper.position.set(0, 0, 0);
+      ctrl.wrapper.scale.x = targetMirrorX;
+      ctrl.wrapper.rotation.z = THREE.MathUtils.damp(ctrl.wrapper.rotation.z, targetTiltZ, 15, dt);
+      rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, targetYaw, 15, dt);
+      ctrl.mixer.update(dt);
+      const keepInsideGoal = engine.phase !== 'winning_celebration';
+      this.enforceCustomCharacterBounds(ctrl, rig.root, {
+        anchorXZ: true,
+        bodyClearance: 0.14,
+        minWorldX: keepInsideGoal ? -GOAL_HALF_W + 0.14 : undefined,
+        maxWorldX: keepInsideGoal ? GOAL_HALF_W - 0.14 : undefined,
+        minWorldZ: keepInsideGoal ? -GOAL_DEPTH + 0.32 : undefined,
+        maxWorldZ: keepInsideGoal ? 0.72 : undefined,
+      });
+      return;
+    }
+
+    rig.root.rotation.y = Math.PI;
     const t = engine.crowdTime;
 
     let hipY = 0.85;
@@ -3057,13 +3881,15 @@ export class Stadium3DRenderer {
       const dxTarget = engine.keeperTarget.x - engine.keeperDiveStartX;
       const isCenterTight =
         engine.keeperDiveDir === 'center' && Math.abs(dxTarget) < 0.72;
-      const inTurfSlide =
-        engine.phase === 'result' && engine.getPhaseTime() < 0.68;
+      const turfBlend =
+        engine.phase === 'result'
+          ? Math.max(0, Math.min(1, (engine.getPhaseTime() - 0.08) / 0.26))
+          : 0;
       const inPostRecovery =
-        engine.phase === 'result' && engine.getPhaseTime() >= 0.68;
+        engine.phase === 'result' && engine.getPhaseTime() >= 0.72;
 
       if (inPostRecovery && engine.keeperReaction !== 'none') {
-        dampRate = 8.5;
+        dampRate = 9;
         if (engine.keeperReaction === 'celebrate') {
           hipY = 0.94 + Math.abs(Math.sin(t * 7)) * 0.22;
           torsoRx = 0.1;
@@ -3109,20 +3935,19 @@ export class Stadium3DRenderer {
         lKneeX = highReach ? -0.22 : -0.55;
         rKneeX = highReach ? -0.22 : -0.55;
       } else {
-        // Any-angle directional dive (head & both gloved hands ALWAYS lead toward target corner!)
+        // Any-angle directional dive with smooth airborne stretch & grounded turf cushion
         const tiltSign = dxTarget < 0 ? -1 : 1;
         const hRatio = Math.max(
           0,
           Math.min(1, (engine.keeperTarget.y - 0.3) / 1.4)
         );
-        const airTilt = 1.44 - hRatio * 0.36;
-        const targetTilt = inTurfSlide ? 1.48 : airTilt;
+        const airTilt = 1.42 - hRatio * 0.34;
+        const targetTilt = airTilt + (1.48 - airTilt) * turfBlend;
+        const airHipY = Math.max(0.28, 0.84 - p * (0.48 - hRatio * 0.3));
 
-        hipY = inTurfSlide
-          ? 0.26
-          : 0.84 - p * (0.48 - hRatio * 0.32);
+        hipY = airHipY + (0.28 - airHipY) * turfBlend;
         hipRz = tiltSign * targetTilt * p;
-        hipRx = inTurfSlide ? 0.12 : 0.06;
+        hipRx = 0.06 + 0.06 * turfBlend;
         torsoRx = -0.06;
 
         // Lead shoulder & trailing shoulder stretch cleanly overhead toward the ball
@@ -3213,6 +4038,9 @@ export class Stadium3DRenderer {
 
   public dispose() {
     this.disposed = true;
+    window.removeEventListener(CUSTOM_MODELS_UPDATED_EVENT, this.onCustomModelsUpdatedBound);
+    this.disposeCustomCharacter('shooter');
+    this.disposeCustomCharacter('keeper');
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
     this.envRT.dispose();

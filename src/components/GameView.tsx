@@ -262,6 +262,7 @@ export const GameView: React.FC<GameViewProps> = ({
 
   const recordRef = useRef(onRecordTurnResult);
   recordRef.current = onRecordTurnResult;
+  const pressedKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const container = mountRef.current;
@@ -331,12 +332,43 @@ export const GameView: React.FC<GameViewProps> = ({
     let rafId = 0;
     let unmounted = false;
     let lastTime = performance.now();
+    let lastStrikerOp = '';
+    let lastStrikerLeft = '';
+    let lastStrikerTop = '';
+    let lastKeeperOp = '';
+    let lastKeeperLeft = '';
+    let lastKeeperTop = '';
 
     const loop = () => {
       if (unmounted) return;
       const now = performance.now();
-      const dt = (now - lastTime) / 1000;
+      const rawDt = (now - lastTime) / 1000;
+      const dt = Math.min(0.033, Math.max(0.001, rawDt));
       lastTime = now;
+
+      // Single-loop keyboard aiming / keeper positioning (frame-rate independent)
+      const keys = pressedKeysRef.current;
+      if (!engine.paused && keys.size > 0) {
+        const keyScale = dt * 60;
+        if (engine.role === 'shoot' && engine.isPlayerKickTurn) {
+          let dx = 0;
+          let dy = 0;
+          if (keys.has('ArrowLeft') || keys.has('KeyA')) dx -= 0.045 * keyScale;
+          if (keys.has('ArrowRight') || keys.has('KeyD')) dx += 0.045 * keyScale;
+          if (keys.has('ArrowUp') || keys.has('KeyW')) dy -= 0.045 * keyScale;
+          if (keys.has('ArrowDown') || keys.has('KeyS')) dy += 0.045 * keyScale;
+          if (dx !== 0 || dy !== 0) {
+            engine.nudgeAim(dx * 2.2, -dy * 1.5);
+          }
+        } else if (engine.role === 'save' && engine.phase === 'aiming') {
+          if (keys.has('ArrowLeft') || keys.has('KeyA')) {
+            engine.moveKeeperLateral(-0.075 * keyScale);
+          }
+          if (keys.has('ArrowRight') || keys.has('KeyD')) {
+            engine.moveKeeperLateral(0.075 * keyScale);
+          }
+        }
+      }
 
       engine.update(dt);
       renderer3d.render(
@@ -346,7 +378,7 @@ export const GameView: React.FC<GameViewProps> = ({
         ballRef.current
       );
 
-      // Update floating 3D projected labels directly without React re-render
+      // Update floating 3D projected labels directly without React re-render or redundant style writes
       const hideLabels =
         engine.phase === 'match_over' ||
         engine.phase === 'prematch_vs' ||
@@ -354,21 +386,45 @@ export const GameView: React.FC<GameViewProps> = ({
       if (strikerLabelRef.current) {
         const p = engine.strikerLabelPos;
         if (p && !hideLabels) {
-          strikerLabelRef.current.style.opacity = '1';
-          strikerLabelRef.current.style.left = `${p.x}%`;
-          strikerLabelRef.current.style.top = `${p.y}%`;
-        } else {
+          const left = `${p.x.toFixed(2)}%`;
+          const top = `${p.y.toFixed(2)}%`;
+          if (lastStrikerOp !== '1') {
+            strikerLabelRef.current.style.opacity = '1';
+            lastStrikerOp = '1';
+          }
+          if (lastStrikerLeft !== left) {
+            strikerLabelRef.current.style.left = left;
+            lastStrikerLeft = left;
+          }
+          if (lastStrikerTop !== top) {
+            strikerLabelRef.current.style.top = top;
+            lastStrikerTop = top;
+          }
+        } else if (lastStrikerOp !== '0') {
           strikerLabelRef.current.style.opacity = '0';
+          lastStrikerOp = '0';
         }
       }
       if (keeperLabelRef.current) {
         const p = engine.keeperLabelPos;
         if (p && !hideLabels) {
-          keeperLabelRef.current.style.opacity = '1';
-          keeperLabelRef.current.style.left = `${p.x}%`;
-          keeperLabelRef.current.style.top = `${p.y}%`;
-        } else {
+          const left = `${p.x.toFixed(2)}%`;
+          const top = `${p.y.toFixed(2)}%`;
+          if (lastKeeperOp !== '1') {
+            keeperLabelRef.current.style.opacity = '1';
+            lastKeeperOp = '1';
+          }
+          if (lastKeeperLeft !== left) {
+            keeperLabelRef.current.style.left = left;
+            lastKeeperLeft = left;
+          }
+          if (lastKeeperTop !== top) {
+            keeperLabelRef.current.style.top = top;
+            lastKeeperTop = top;
+          }
+        } else if (lastKeeperOp !== '0') {
           keeperLabelRef.current.style.opacity = '0';
+          lastKeeperOp = '0';
         }
       }
 
@@ -433,34 +489,7 @@ export const GameView: React.FC<GameViewProps> = ({
 
   // Keyboard shortcuts
   useEffect(() => {
-    const keys = new Set<string>();
-    let aimLoop = 0;
-
-    const tickAim = () => {
-      const eng = engineRef.current;
-      if (eng && !eng.paused) {
-        if (eng.role === 'shoot' && eng.isPlayerKickTurn) {
-          let dx = 0;
-          let dy = 0;
-          if (keys.has('ArrowLeft') || keys.has('KeyA')) dx -= 0.045;
-          if (keys.has('ArrowRight') || keys.has('KeyD')) dx += 0.045;
-          if (keys.has('ArrowUp') || keys.has('KeyW')) dy -= 0.045;
-          if (keys.has('ArrowDown') || keys.has('KeyS')) dy += 0.045;
-          if (dx !== 0 || dy !== 0) {
-            eng.nudgeAim(dx * 2.2, -dy * 1.5);
-          }
-        } else if (eng.role === 'save' && eng.phase === 'aiming') {
-          if (keys.has('ArrowLeft') || keys.has('KeyA')) {
-            eng.moveKeeperLateral(-0.075);
-          }
-          if (keys.has('ArrowRight') || keys.has('KeyD')) {
-            eng.moveKeeperLateral(0.075);
-          }
-        }
-      }
-      aimLoop = requestAnimationFrame(tickAim);
-    };
-    aimLoop = requestAnimationFrame(tickAim);
+    const keys = pressedKeysRef.current;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const trustBan = botMonitorRef.current.checkEventTrust(e.isTrusted);
@@ -561,12 +590,18 @@ export const GameView: React.FC<GameViewProps> = ({
       }
     };
 
+    const onWindowBlur = () => {
+      keys.clear();
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
-      cancelAnimationFrame(aimLoop);
+      keys.clear();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, []);
 
@@ -1480,7 +1515,7 @@ export const GameView: React.FC<GameViewProps> = ({
       {hud.banner && hud.phase !== 'match_over' && (
         <div className="pointer-events-none fixed inset-x-0 top-[21%] z-20 flex flex-col items-center justify-center px-4 text-center">
           <div
-            className={`animate-banner-pop rounded-2xl border-2 px-6 py-2 shadow-2xl ${
+            className={`animate-banner-pop will-change-transform rounded-2xl border-2 px-6 py-2 shadow-lg ${
               hud.banner.tone === 'blue'
                 ? 'border-sky-400 bg-gradient-to-r from-blue-950/95 via-blue-800/95 to-blue-950/95 text-white'
                 : hud.banner.tone === 'emerald'

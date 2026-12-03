@@ -658,7 +658,7 @@ export const DEFAULT_SAVE: SaveData = {
   language: 'ar',
   difficulty: 'pro',
   nameRegistered: false,
-  tutorialSeen: false,
+  tutorialSeen: true,
   banRecord: null,
 };
 
@@ -1178,10 +1178,7 @@ export function loadSaveData(): SaveData {
         typeof parsed.nameRegistered === 'boolean'
           ? parsed.nameRegistered
           : DEFAULT_SAVE.nameRegistered,
-      tutorialSeen:
-        typeof parsed.tutorialSeen === 'boolean'
-          ? parsed.tutorialSeen
-          : DEFAULT_SAVE.tutorialSeen,
+      tutorialSeen: true,
       league: {
         ...leagueData,
         pendingSeasonReward: migratedPendingReward,

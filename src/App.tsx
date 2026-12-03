@@ -3,13 +3,11 @@ import {
   Ban,
   CalendarCheck,
   Loader2,
-  RotateCw,
   ShieldAlert,
   Trophy,
 } from 'lucide-react';
 import { FreeKickTrainingModal } from './components/FreeKickTrainingModal';
 import { GameView, MatchSummaryPayload } from './components/GameView';
-import { InteractiveTutorialModal } from './components/InteractiveTutorialModal';
 import { JerseyNameModal } from './components/JerseyNameModal';
 import { LockerModal, LockerTab } from './components/LockerModal';
 import { MainMenu } from './components/MainMenu';
@@ -90,10 +88,8 @@ export default function App() {
   const [welcomeClubId, setWelcomeClubId] = useState<string | null>(null);
   const [podiumVisible, setPodiumVisible] = useState(false);
   const [dismissedPodiumSeason, setDismissedPodiumSeason] = useState<number | null>(null);
-  const [isPortrait, setIsPortrait] = useState(false);
   const [toastAchId, setToastAchId] = useState<string | null>(null);
   const [dailyBlockedToast, setDailyBlockedToast] = useState(false);
-  const [showTutorial, setShowTutorial] = useState(false);
   const [showManagerMode, setShowManagerMode] = useState(false);
   const [managerBlackFade, setManagerBlackFade] = useState<'idle' | 'out' | 'in'>('idle');
   const [showNamePrompt, setShowNamePrompt] = useState(false);
@@ -219,8 +215,14 @@ export default function App() {
     soundEngine.setMusicVolume(saveData.musicVolume ?? 0.55);
   }, [lang, saveData.muted, saveData.musicEnabled, saveData.musicVolume, saveData.musicTrack, saveData.banRecord]);
 
-  // Attempt fullscreen + landscape lock and start official Egyptian cheering anthem + crowd cheer on launch/first interaction
+  // Auto-engage landscape & fullscreen seamlessly on launch and first interaction (no blocking popup)
   useEffect(() => {
+    try {
+      screenOrientation()?.lock?.('landscape')?.catch(() => {});
+    } catch {
+      // Ignore browser orientation restrictions
+    }
+
     if (saveData.banRecord) return;
     const startAudioAndLandscape = () => {
       soundEngine.unlock();
@@ -232,11 +234,15 @@ export default function App() {
       }
       try {
         const orientation = screenOrientation();
-        if (orientation?.lock) {
-          orientation.lock('landscape').catch(() => {});
-        }
         if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-          document.documentElement.requestFullscreen().catch(() => {});
+          document.documentElement
+            .requestFullscreen()
+            .then(() => orientation?.lock?.('landscape')?.catch(() => {}))
+            .catch(() => {
+              orientation?.lock?.('landscape')?.catch(() => {});
+            });
+        } else if (orientation?.lock) {
+          orientation.lock('landscape').catch(() => {});
         }
       } catch {
         // Ignore browser fullscreen restrictions
@@ -263,19 +269,6 @@ export default function App() {
       }
     }
   }, [screen, saveData.muted, saveData.musicEnabled, saveData.banRecord]);
-
-  useEffect(() => {
-    const checkOrientation = () => {
-      setIsPortrait(window.innerHeight > window.innerWidth);
-    };
-    checkOrientation();
-    window.addEventListener('resize', checkOrientation);
-    window.addEventListener('orientationchange', checkOrientation);
-    return () => {
-      window.removeEventListener('resize', checkOrientation);
-      window.removeEventListener('orientationchange', checkOrientation);
-    };
-  }, []);
 
   useEffect(() => {
     return () => {
@@ -599,13 +592,6 @@ export default function App() {
     updateSave((prev) => refreshDailySevenDayCycle(prev));
   }, [updateSave]);
 
-  const handleCompleteTutorial = useCallback(() => {
-    setShowTutorial(false);
-    updateSave((prev) =>
-      prev.tutorialSeen ? prev : { ...prev, tutorialSeen: true }
-    );
-  }, [updateSave]);
-
   const handleConfirmJerseyName = useCallback(
     (name: string) => {
       const cleaned = name.trim().slice(0, 18) || 'النبراوي';
@@ -613,13 +599,11 @@ export default function App() {
         ...prev,
         registeredPlayerName: cleaned,
         nameRegistered: true,
+        tutorialSeen: true,
       }));
       setShowNamePrompt(false);
-      if (!saveData.tutorialSeen) {
-        setShowTutorial(true);
-      }
     },
-    [saveData.tutorialSeen, updateSave]
+    [updateSave]
   );
 
   const beginMatchTransfer = useCallback(
@@ -1058,8 +1042,6 @@ export default function App() {
             setScreen('menu');
             if (!saveData.nameRegistered) {
               setShowNamePrompt(true);
-            } else if (!saveData.tutorialSeen) {
-              setShowTutorial(true);
             }
             window.setTimeout(() => setMenuRevealFade(false), 80);
           }}
@@ -1108,7 +1090,6 @@ export default function App() {
               setShowSettings(true);
             })
           }
-          onOpenTutorial={() => setShowTutorial(true)}
           onToggleLanguage={handleToggleLanguage}
           onToggleMute={handleToggleMute}
           onToggleMusic={handleToggleMusic}
@@ -1213,10 +1194,6 @@ export default function App() {
           onChangeMusicVolume={handleChangeMusicVolume}
           onToggleFullscreen={handleToggleFullscreen}
           onUpdatePlayerName={handleUpdatePlayerName}
-          onOpenTutorial={() => {
-            setShowSettings(false);
-            setShowTutorial(true);
-          }}
         />
       )}
 
@@ -1226,15 +1203,6 @@ export default function App() {
           lang={lang}
           initialName={saveData.registeredPlayerName}
           onConfirm={handleConfirmJerseyName}
-        />
-      )}
-
-      {!activeBan && (
-        <InteractiveTutorialModal
-          open={showTutorial}
-          lang={lang}
-          onFinish={handleCompleteTutorial}
-          onSkip={handleCompleteTutorial}
         />
       )}
 
@@ -1402,31 +1370,6 @@ export default function App() {
             </div>
           </div>
         </button>
-      )}
-
-      {/* Mandatory Landscape Guard (Active even from Splash Screen!) */}
-      {isPortrait && (
-        <div className="fixed inset-0 z-[95] flex flex-col items-center justify-center bg-[#07080b]/98 p-6 text-center">
-          <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-[#d4af37]/50 bg-[#0e131d] text-[#d4af37]">
-            <RotateCw
-              className="h-8 w-8 animate-spin"
-              style={{ animationDuration: '3.5s' }}
-            />
-          </div>
-          <h2 className="text-xl font-black text-white">{t.rotateTitle}</h2>
-          <p className="mt-2 max-w-xs text-sm text-slate-300">
-            {t.rotateDesc}
-          </p>
-          <div className="mt-5 flex w-full max-w-xs flex-col gap-2.5">
-            <button
-              type="button"
-              onClick={handleToggleFullscreen}
-              className="min-h-[46px] w-full rounded-xl bg-[#d4af37] text-sm font-black text-[#07080b] shadow-lg"
-            >
-              {t.fullscreen}
-            </button>
-          </div>
-        </div>
       )}
 
       <OfflineIndicator lang={lang} />

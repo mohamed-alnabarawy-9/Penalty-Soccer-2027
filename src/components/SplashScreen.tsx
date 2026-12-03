@@ -52,11 +52,47 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     };
   }, []);
 
+  const engageAutoLandscape = () => {
+    try {
+      const orient = (
+        window.screen as unknown as {
+          orientation?: { lock?: (o: string) => Promise<void> };
+        }
+      )?.orientation;
+      if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+        document.documentElement
+          .requestFullscreen()
+          .then(() => orient?.lock?.('landscape')?.catch(() => {}))
+          .catch(() => {
+            orient?.lock?.('landscape')?.catch(() => {});
+          });
+      } else {
+        orient?.lock?.('landscape')?.catch(() => {});
+      }
+    } catch {
+      // Ignore browser restrictions
+    }
+  };
+
+  useEffect(() => {
+    try {
+      const orient = (
+        window.screen as unknown as {
+          orientation?: { lock?: (o: string) => Promise<void> };
+        }
+      )?.orientation;
+      orient?.lock?.('landscape')?.catch(() => {});
+    } catch {
+      // Ignore
+    }
+  }, []);
+
   const handleEnterGame = () => {
     if (enteringRef.current) return;
     enteringRef.current = true;
     soundEngine.unlock();
     soundEngine.playClick();
+    engageAutoLandscape();
     setCurtainOpaque(true);
     schedule(() => {
       onFinish();

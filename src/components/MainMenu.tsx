@@ -11,7 +11,6 @@ import {
   Coins,
   Crosshair,
   Gift,
-  HelpCircle,
   ListOrdered,
   Lock,
   Music,
@@ -66,7 +65,6 @@ interface MainMenuProps {
   onRefreshDailySevenDay: () => void;
   onOpenAchievements: () => void;
   onOpenSettings: () => void;
-  onOpenTutorial: () => void;
   onToggleLanguage: () => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
@@ -87,7 +85,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onRefreshDailySevenDay,
   onOpenAchievements,
   onOpenSettings,
-  onOpenTutorial,
   onToggleMute,
   onToggleMusic,
   onChangeMusicTrack,
@@ -342,20 +339,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </button>
 
           <PWAInstallButton lang={lang} />
-
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.unlock();
-              soundEngine.playClick();
-              onOpenTutorial();
-            }}
-            aria-label={t.tutorialBtnLabel}
-            title={t.tutorialBtnLabel}
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-cyan-400/35 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-900/70 transition active:scale-95"
-          >
-            <HelpCircle className="h-4 w-4" />
-          </button>
 
           {/* Compact 1-Tap Music Toggle + Arabic/English Song Switch */}
           <div className="flex h-9 items-center overflow-hidden rounded-full border border-[#d4af37]/45 bg-[#091228]">

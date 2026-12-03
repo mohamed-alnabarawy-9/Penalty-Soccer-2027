@@ -1,14 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  BookOpen,
+  Box,
   Globe,
   Maximize2,
   MessageCircle,
   Music,
   Settings,
   ShieldCheck,
+  Trash2,
+  Upload,
   User,
   Volume2,
   VolumeX,
@@ -16,6 +18,14 @@ import {
 import { TEXT } from '../data/customization';
 import { soundEngine } from '../game/sound';
 import { Language } from '../types/game';
+import {
+  CUSTOM_3D_MODELS_ENABLED,
+  CustomModelMeta,
+  CustomModelRole,
+  deleteCustomModel,
+  getCustomModelMeta,
+  saveCustomModelFile,
+} from '../utils/modelStorage';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -33,7 +43,6 @@ interface SettingsDrawerProps {
   onChangeMusicVolume: (volume: number) => void;
   onToggleFullscreen: () => void;
   onUpdatePlayerName: (name: string) => void;
-  onOpenTutorial: () => void;
 }
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
@@ -52,14 +61,56 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onChangeMusicVolume,
   onToggleFullscreen,
   onUpdatePlayerName,
-  onOpenTutorial,
 }) => {
   const [nameInput, setNameInput] = useState(registeredPlayerName || 'النبراوي');
   const [savedFlash, setSavedFlash] = useState(false);
+  const [modelMeta, setModelMeta] = useState<{
+    shooter: CustomModelMeta | null;
+    keeper: CustomModelMeta | null;
+  }>({ shooter: null, keeper: null });
+  const [uploadingRole, setUploadingRole] = useState<CustomModelRole | null>(null);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const shooterInputRef = useRef<HTMLInputElement | null>(null);
+  const keeperInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setNameInput(registeredPlayerName || 'النبراوي');
   }, [registeredPlayerName]);
+
+  useEffect(() => {
+    if (!open || !CUSTOM_3D_MODELS_ENABLED) return;
+    void getCustomModelMeta().then(setModelMeta);
+  }, [open]);
+
+  const handleModelFilePick = async (
+    role: CustomModelRole,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setModelError(null);
+    setUploadingRole(role);
+    try {
+      const meta = await saveCustomModelFile(role, file);
+      setModelMeta((prev) => ({ ...prev, [role]: meta }));
+      soundEngine.playCoin();
+    } catch {
+      setModelError(
+        lang === 'ar'
+          ? 'تأكد من اختيار ملف بصيغة .glb أو .fbx صحيح'
+          : 'Please pick a valid .glb or .fbx 3D file'
+      );
+    } finally {
+      setUploadingRole(null);
+    }
+  };
+
+  const handleClearModel = async (role: CustomModelRole) => {
+    soundEngine.playClick();
+    await deleteCustomModel(role);
+    setModelMeta((prev) => ({ ...prev, [role]: null }));
+  };
 
   if (!open) return null;
 
@@ -292,6 +343,112 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
           </form>
 
+          {/* Custom 3D Graphics Models (.glb / .fbx) for Shooter & Keeper */}
+          {CUSTOM_3D_MODELS_ENABLED && (
+          <div className="rounded-xl border border-cyan-400/35 bg-cyan-950/25 p-3">
+            <div className="mb-2 flex items-center gap-2 text-xs font-extrabold text-cyan-200">
+              <Box className="h-4 w-4 text-[#facc15]" />
+              <span>
+                {isRtl
+                  ? 'شخصيات 3D واقعية (.glb / .fbx)'
+                  : 'Custom 3D Models (.glb / .fbx)'}
+              </span>
+            </div>
+
+            <input
+              ref={shooterInputRef}
+              type="file"
+              accept=".glb,.gltf,.fbx"
+              className="hidden"
+              onChange={(e) => void handleModelFilePick('shooter', e)}
+            />
+            <input
+              ref={keeperInputRef}
+              type="file"
+              accept=".glb,.gltf,.fbx"
+              className="hidden"
+              onChange={(e) => void handleModelFilePick('keeper', e)}
+            />
+
+            <div className="space-y-2">
+              {(['shooter', 'keeper'] as CustomModelRole[]).map((role) => {
+                const meta = modelMeta[role];
+                const isBusy = uploadingRole === role;
+                const roleLabel =
+                  role === 'shooter'
+                    ? isRtl
+                      ? 'ملف التسديد (المسدد)'
+                      : 'Shooter Model'
+                    : isRtl
+                    ? 'ملف التصدي (الحارس)'
+                    : 'Keeper Model';
+                return (
+                  <div
+                    key={role}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/45 px-2.5 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-black text-white">
+                        {roleLabel}
+                      </div>
+                      <div className="truncate text-[10px] font-bold text-slate-400">
+                        {meta
+                          ? `${meta.fileName} (${Math.max(1, Math.round(meta.sizeBytes / 1024))} KB)`
+                          : isRtl
+                          ? 'الافتراضي حالياً'
+                          : 'Default Rig'}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          soundEngine.playClick();
+                          if (role === 'shooter') shooterInputRef.current?.click();
+                          else keeperInputRef.current?.click();
+                        }}
+                        className="flex items-center gap-1 rounded-lg bg-[#d4af37] px-2.5 py-1.5 text-[11px] font-black text-[#07080b] hover:bg-[#f0cd5e] disabled:opacity-60 transition"
+                      >
+                        <Upload className="h-3 w-3" />
+                        <span>
+                          {isBusy
+                            ? '...'
+                            : isRtl
+                            ? 'اختر ملف'
+                            : 'Choose'}
+                        </span>
+                      </button>
+                      {meta && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClearModel(role)}
+                          aria-label="Reset model"
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-red-400/40 bg-red-950/60 text-red-300 hover:bg-red-900/70 transition"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {modelError && (
+              <p className="mt-2 text-[11px] font-bold text-red-300">
+                {modelError}
+              </p>
+            )}
+
+            <p className="mt-2 text-[10px] leading-relaxed font-semibold text-slate-300">
+              {isRtl
+                ? 'اختر الملفين من جهازك للتشغيل فوراً هنا، ولنسخة GitHub ضعهما في public/models/shooter.glb و public/models/keeper.glb'
+                : 'Pick both files from your device to preview live, or place them in public/models/shooter.glb & keeper.glb for GitHub builds.'}
+            </p>
+          </div>
+          )}
+
           {/* Creator & Game Credits */}
           <div className="rounded-xl border border-[#d4af37]/30 bg-gradient-to-br from-[#d4af37]/10 to-transparent p-3.5">
             <div className="flex items-center justify-between gap-2">
@@ -316,19 +473,6 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </div>
             </div>
           </div>
-
-          {/* Reopen Interactive How-To-Play Guide */}
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playClick();
-              onOpenTutorial();
-            }}
-            className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/45 bg-cyan-950/50 px-4 text-xs font-extrabold text-cyan-200 hover:bg-cyan-900/60 transition"
-          >
-            <BookOpen className="h-4 w-4 shrink-0 text-[#f3d26b]" />
-            <span>{t.tutorialBtnLabel}</span>
-          </button>
 
           {/* Developer Support (WhatsApp) */}
           <a

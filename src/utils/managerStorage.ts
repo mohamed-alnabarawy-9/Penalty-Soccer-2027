@@ -1,8 +1,14 @@
 import {
   assignInitialSquadQuestions,
+  buildInitialManagerLeagueScorers,
   createInitialManagerCareer,
+  createInitialManagerStandings,
   FORMATION_SLOTS,
+  generateManagerDoubleRoundRobinSchedule,
+  sortManagerStandings,
+  syncUserSquadWithLeagueScorers,
 } from '../data/managerData';
+import { EGYPTIAN_CLUBS } from '../data/customization';
 import { ManagerCareerState, ManagerPlayer } from '../types/manager';
 
 export const MANAGER_STORAGE_KEY = 'penalty_soccer_2627_manager_v1';
@@ -173,6 +179,34 @@ export function ensureManagerCareerFields(
   };
   mergedComp.leaguePlayed = Math.max(0, Math.min(34, mergedComp.leaguePlayed));
 
+  const leagueSchedule =
+    Array.isArray(raw.leagueSchedule) && raw.leagueSchedule.length === 34
+      ? raw.leagueSchedule
+      : generateManagerDoubleRoundRobinSchedule();
+
+  const rawStandings =
+    Array.isArray(raw.leagueStandings) &&
+    raw.leagueStandings.length === EGYPTIAN_CLUBS.length
+      ? raw.leagueStandings.map((r) => ({ ...r }))
+      : createInitialManagerStandings();
+
+  const sortedStandings = sortManagerStandings(rawStandings);
+  const rankIdx = sortedStandings.findIndex((r) => r.clubId === base.clubId);
+  if (rankIdx >= 0 && raw.leagueStandings?.length === EGYPTIAN_CLUBS.length) {
+    const userRow = sortedStandings[rankIdx];
+    mergedComp.leaguePlayed = userRow.played;
+    mergedComp.leagueWon = userRow.won;
+    mergedComp.leagueDraw = userRow.draw;
+    mergedComp.leagueLost = userRow.lost;
+    mergedComp.leaguePoints = userRow.points;
+    mergedComp.leagueRank = rankIdx + 1;
+  }
+
+  const rawScorers =
+    Array.isArray(raw.leagueScorers) && raw.leagueScorers.length >= EGYPTIAN_CLUBS.length * 10
+      ? syncUserSquadWithLeagueScorers(raw.leagueScorers, base.clubId, finalSquad)
+      : buildInitialManagerLeagueScorers(base.clubId, finalSquad);
+
   return {
     ...base,
     ...raw,
@@ -256,6 +290,10 @@ export function ensureManagerCareerFields(
     })(),
     seasonEndedOfferUnlocked: Boolean(raw.seasonEndedOfferUnlocked),
     thousandsUnifiedV1: true,
+    leagueSchedule,
+    leagueStandings: sortedStandings,
+    leagueScorers: rawScorers,
+    pendingSeasonAwards: raw.pendingSeasonAwards ?? null,
   };
 }
 

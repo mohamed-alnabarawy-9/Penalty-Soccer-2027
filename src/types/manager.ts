@@ -180,6 +180,65 @@ export interface ManagerPerformanceEntry {
   timestamp: number;
 }
 
+export interface ManagerLeagueRow {
+  clubId: string;
+  played: number;
+  won: number;
+  draw: number;
+  lost: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  points: number;
+}
+
+export interface ManagerLeagueScorer {
+  playerId: string;
+  nameAr: string;
+  nameEn: string;
+  clubId: string;
+  position: ManagerPosition;
+  rating: number;
+  goals: number;
+  assists: number;
+  cleanSheets: number;
+}
+
+export interface ManagerSeasonAwards {
+  seasonNumber: number;
+  championClubId: string;
+  userRank: number;
+  userPoints: number;
+  userWonLeague: boolean;
+  prizeCoins: number;
+  bestGoalkeeper: {
+    nameAr: string;
+    nameEn: string;
+    clubId: string;
+    cleanSheets: number;
+    rating: number;
+  };
+  bestPlayer: {
+    nameAr: string;
+    nameEn: string;
+    clubId: string;
+    rating: number;
+    goals: number;
+  };
+  topScorer: {
+    nameAr: string;
+    nameEn: string;
+    clubId: string;
+    goals: number;
+  };
+  bestManager: {
+    managerNameAr: string;
+    managerNameEn: string;
+    clubId: string;
+    points: number;
+    isUser: boolean;
+  };
+}
+
 export interface ManagerCareerState {
   clubId: string;
   managerName: string;
@@ -224,4 +283,8 @@ export interface ManagerCareerState {
   >;
   seasonEndedOfferUnlocked?: boolean;
   thousandsUnifiedV1?: boolean;
+  leagueSchedule?: [string, string][][];
+  leagueStandings?: ManagerLeagueRow[];
+  leagueScorers?: ManagerLeagueScorer[];
+  pendingSeasonAwards?: ManagerSeasonAwards | null;
 }

@@ -32,7 +32,8 @@ interface MatchBroadcastViewProps {
   onCompleteMatch: (
     homeScore: number,
     awayScore: number,
-    mvpId: string
+    mvpId: string,
+    homeScorerIds?: string[]
   ) => void;
 }
 
@@ -280,13 +281,17 @@ export const MatchBroadcastView: React.FC<MatchBroadcastViewProps> = ({
       const doneTimer = window.setTimeout(() => {
         if (completedRef.current) return;
         completedRef.current = true;
-        const totalHome = script.items.filter(
+        const homeGoals = script.items.filter(
           (e) => e.side === 'home' && e.kind === 'goal'
-        ).length;
+        );
+        const totalHome = homeGoals.length;
         const totalAway = script.items.filter(
           (e) => e.side === 'away' && e.kind === 'goal'
         ).length;
-        onCompleteMatch(totalHome, totalAway, script.mvpId);
+        const scorerIds = homeGoals
+          .map((g) => g.playerId)
+          .filter((id): id is string => Boolean(id));
+        onCompleteMatch(totalHome, totalAway, script.mvpId, scorerIds);
       }, 1000);
       return () => window.clearTimeout(doneTimer);
     }
@@ -296,13 +301,17 @@ export const MatchBroadcastView: React.FC<MatchBroadcastViewProps> = ({
     if (completedRef.current) return;
     completedRef.current = true;
     soundEngine.playClick();
-    const totalHome = script.items.filter(
+    const homeGoals = script.items.filter(
       (e) => e.side === 'home' && e.kind === 'goal'
-    ).length;
+    );
+    const totalHome = homeGoals.length;
     const totalAway = script.items.filter(
       (e) => e.side === 'away' && e.kind === 'goal'
     ).length;
-    onCompleteMatch(totalHome, totalAway, script.mvpId);
+    const scorerIds = homeGoals
+      .map((g) => g.playerId)
+      .filter((id): id is string => Boolean(id));
+    onCompleteMatch(totalHome, totalAway, script.mvpId, scorerIds);
   };
 
   const renderEventLabel = (kind: BroadcastKind) => {

@@ -708,7 +708,7 @@ class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // Explosive layered stadium goal roar (low chest swell + bright crowd cheer)
+    // Punchy stadium goal roar
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
@@ -716,60 +716,40 @@ class SoundEngine {
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
       filter.frequency.setValueAtTime(520, now);
-      filter.frequency.linearRampToValueAtTime(1420, now + 0.38);
-      filter.frequency.linearRampToValueAtTime(860, now + 2.3);
-      filter.Q.value = 0.52;
+      filter.frequency.linearRampToValueAtTime(1380, now + 0.35);
+      filter.frequency.linearRampToValueAtTime(840, now + 2.2);
+      filter.Q.value = 0.5;
 
       const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(0.04, now);
-      nGain.gain.linearRampToValueAtTime(0.46, now + 0.16);
-      nGain.gain.setValueAtTime(0.38, now + 1.25);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + 2.65);
+      nGain.gain.setValueAtTime(0.05, now);
+      nGain.gain.linearRampToValueAtTime(0.52, now + 0.14);
+      nGain.gain.setValueAtTime(0.4, now + 1.15);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
 
       src.connect(filter);
       filter.connect(nGain);
       nGain.connect(ctx.destination);
       src.start(now);
-      src.stop(now + 2.7);
-
-      // Deep stadium bass roar underneath
-      const subSrc = ctx.createBufferSource();
-      subSrc.buffer = this.noiseBuffer;
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(280, now);
-      const subGain = ctx.createGain();
-      subGain.gain.setValueAtTime(0.03, now);
-      subGain.gain.linearRampToValueAtTime(0.26, now + 0.14);
-      subGain.gain.exponentialRampToValueAtTime(0.001, now + 2.1);
-      subSrc.connect(lp);
-      lp.connect(subGain);
-      subGain.connect(ctx.destination);
-      subSrc.start(now);
-      subSrc.stop(now + 2.15);
+      src.stop(now + 2.45);
     }
 
-    // Celebratory stadium brass chord (C5 - E5 - G5 - C6)
-    const notes = [523.25, 659.25, 783.99, 1046.5];
+    // Celebratory stadium brass triad (C5 - E5 - G5)
+    const notes = [523.25, 659.25, 783.99];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(2200, now);
+      osc.type = 'triangle';
 
-      const start = now + idx * 0.05;
+      const start = now + idx * 0.045;
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.001, start);
-      gain.gain.linearRampToValueAtTime(0.068, start + 0.045);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.78);
+      gain.gain.linearRampToValueAtTime(0.085, start + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.72);
 
-      osc.connect(filter);
-      filter.connect(gain);
+      osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(start);
-      osc.stop(start + 0.82);
+      osc.stop(start + 0.75);
     });
   }
 

@@ -12,9 +12,12 @@ import {
   Clock,
   Coins,
   Cpu,
+  Crown,
   Dumbbell,
   Eye,
+  ListOrdered,
   Lock,
+  Medal,
   MessageSquare,
   Move,
   Play,
@@ -27,6 +30,7 @@ import {
   SkipForward,
   Sparkles,
   Star,
+  Trophy,
   Unlock,
   UserCheck,
   Users,
@@ -36,12 +40,19 @@ import {
 import { EGYPTIAN_CLUBS, TEXT } from '../data/customization';
 import { LEGENDS } from '../data/legends';
 import {
+  advanceManagerLeagueRound,
+  buildInitialManagerLeagueScorers,
   buildQuestionForPlayer,
+  computeManagerSeasonAwards,
   computeTransferWindowForMatchday,
+  createInitialManagerStandings,
   FORMATION_PRESETS,
+  generateManagerDoubleRoundRobinSchedule,
+  getScheduledManagerOpponentId,
   getSearchableLeaguePlayers,
   MANAGER_INITIAL_OFFERS,
   pickHarderClubOffer,
+  sortManagerStandings,
 } from '../data/managerData';
 import { soundEngine } from '../game/sound';
 import { Language } from '../types/game';
@@ -71,7 +82,8 @@ type ManagerTopSection =
   | 'lineup'
   | 'tactics'
   | 'training'
-  | 'market';
+  | 'market'
+  | 'standings';
 type ManagerScreen = 'hub' | 'broadcast' | 'report';
 
 const TRAINING_DURATION_MS = 60 * 60 * 1000;
@@ -129,6 +141,13 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
   const [benchDrawerOpen, setBenchDrawerOpen] = useState(false);
   const [playFade, setPlayFade] = useState<'idle' | 'out' | 'in'>('idle');
   const [matchChoiceOpen, setMatchChoiceOpen] = useState(false);
+  const [lockedMatch, setLockedMatch] = useState<{
+    matchday: number;
+    opponentId: string;
+  } | null>(null);
+  const [seasonAwardsModalOpen, setSeasonAwardsModalOpen] = useState<boolean>(
+    () => Boolean(career.pendingSeasonAwards)
+  );
   const [trainingPosFilter, setTrainingPosFilter] = useState<'ALL' | ManagerPosition>('ALL');
   const [trainingNowMs, setTrainingNowMs] = useState<number>(() => Date.now());
   const [sectionFade, setSectionFade] = useState<'idle' | 'out' | 'in'>('idle');
@@ -256,6 +275,11 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     awayScore: number;
     mvpName: string;
     budgetEarned: number;
+    opponentId: string;
+    opponentNameAr: string;
+    opponentNameEn: string;
+    matchdayPlayed: number;
+    seasonFinished: boolean;
   } | null>(null);
 
   const showToast = (msg: string) => {
@@ -282,10 +306,33 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     starters[0] ||
     career.squad[0];
 
-  const opponent = useMemo(() => {
-    const others = EGYPTIAN_CLUBS.filter((c) => c.id !== club.id);
-    return others[(career.matchday + 2) % others.length] || EGYPTIAN_CLUBS[1];
-  }, [club.id, career.matchday]);
+  const scheduledOpponentId = useMemo(
+    () =>
+      getScheduledManagerOpponentId(
+        career.leagueSchedule,
+        career.matchday,
+        club.id
+      ),
+    [career.leagueSchedule, career.matchday, club.id]
+  );
+
+  const opponent = useMemo(
+    () =>
+      EGYPTIAN_CLUBS.find((c) => c.id === scheduledOpponentId) ||
+      EGYPTIAN_CLUBS.find((c) => c.id !== club.id) ||
+      EGYPTIAN_CLUBS[1],
+    [scheduledOpponentId, club.id]
+  );
+
+  const sortedStandings = useMemo(
+    () =>
+      sortManagerStandings(
+        career.leagueStandings && career.leagueStandings.length === EGYPTIAN_CLUBS.length
+          ? career.leagueStandings
+          : createInitialManagerStandings()
+      ),
+    [career.leagueStandings]
+  );
 
   const leaguePlayers = useMemo(
     () => getSearchableLeaguePlayers(career.clubId),
@@ -318,32 +365,8 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
       ? computeTransferWindowForMatchday(career.matchday)
       : career.transferWindow;
 
-  // Sequential Participating Tournaments (only one competition turn is active at a time)
-  const activeSequentialComp: ManagerCompetitionKey = useMemo(() => {
-    if (
-      career.competitions.superCupStage === 'available' &&
-      (career.matchday === 1 || career.matchday === 17)
-    ) {
-      return 'super_cup';
-    }
-    if (
-      (career.competitions.cupStage === 'qf' ||
-        career.competitions.cupStage === 'sf' ||
-        career.competitions.cupStage === 'final') &&
-      career.matchday % 8 === 0
-    ) {
-      return 'cup';
-    }
-    if (
-      (career.competitions.leagueCupStage === 'qf' ||
-        career.competitions.leagueCupStage === 'sf' ||
-        career.competitions.leagueCupStage === 'final') &&
-      career.matchday % 6 === 0
-    ) {
-      return 'league_cup';
-    }
-    return 'league';
-  }, [career.competitions, career.matchday]);
+  // All 34 Matchdays play the Egyptian Premier League sequentially against every club twice
+  const activeSequentialComp: ManagerCompetitionKey = 'league';
 
   // Free PES-Style GPU Zero-Lag Drag & Tap-to-Place across Pitch & Bench
   const getPitchNormalizedPoint = (
@@ -774,8 +797,13 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     );
   };
 
-  // Start Live Broadcast Match with Smooth Black Fade
+  // Start Live Broadcast Match with Smooth Black Fade (using exact locked opponent!)
   const handleLaunchBroadcast = (comp: ManagerCompetitionKey) => {
+    const frozen = lockedMatch ?? {
+      matchday: career.matchday,
+      opponentId: opponent.id,
+    };
+    setLockedMatch(frozen);
     soundEngine.playWhistle();
     setMatchChoiceOpen(false);
     setPlayFade('out');
@@ -787,8 +815,15 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     }, 360);
   };
 
-  // Skip Match (Smooth Black Fade -> Instant Tactical Sim -> Result & Dues)
+  // Skip Match (Smooth Black Fade -> Instant Tactical Sim -> Result & Dues for exact locked opponent!)
   const handleSkipMatch = (comp: ManagerCompetitionKey) => {
+    const frozen = lockedMatch ?? {
+      matchday: career.matchday,
+      opponentId: opponent.id,
+    };
+    const matchOpp =
+      EGYPTIAN_CLUBS.find((c) => c.id === frozen.opponentId) || opponent;
+
     soundEngine.playWhistle();
     setMatchChoiceOpen(false);
     const avgStarterOvr =
@@ -799,7 +834,7 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
       (career.secretTrainingCampActive ? 2 : 0) +
       (career.opponentAnalysisActive ? 2 : 0) +
       (career.pitchWidth === 'wider' ? 1 : 0);
-    const edge = avgStarterOvr + spiritBoost + tacticalBonus - opponent.rating;
+    const edge = avgStarterOvr + spiritBoost + tacticalBonus - matchOpp.rating;
 
     let hScore = Math.max(
       0,
@@ -812,14 +847,34 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     if (career.teamMentality === 'attacking' && Math.random() < 0.45) hScore += 1;
     if (career.playStyle === 'defensive' && aScore > 0 && Math.random() < 0.5) aScore -= 1;
 
+    const scorersPool = starters.filter(
+      (p) => p.position === 'FWD' || p.position === 'MID'
+    );
+    const goalPool = scorersPool.length > 0 ? scorersPool : starters;
+    const goalScorerIds: string[] = [];
+    for (let g = 0; g < hScore; g++) {
+      const pick = goalPool[Math.floor(Math.random() * goalPool.length)];
+      if (pick) goalScorerIds.push(pick.id);
+    }
+
     const mvpCandidate =
+      (goalScorerIds[0]
+        ? starters.find((p) => p.id === goalScorerIds[0])
+        : null) ||
       starters.find((p) => p.position === 'FWD') ||
       starters.find((p) => p.position === 'MID') ||
       starters[0];
 
     setPlayFade('out');
     window.setTimeout(() => {
-      handleFinishMatch(hScore, aScore, mvpCandidate?.id || '', comp);
+      handleFinishMatch(
+        hScore,
+        aScore,
+        mvpCandidate?.id || '',
+        comp,
+        frozen,
+        goalScorerIds
+      );
       setPlayFade('in');
       window.setTimeout(() => setPlayFade('idle'), 350);
     }, 360);
@@ -950,9 +1005,19 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     hScore: number,
     aScore: number,
     mvpId: string,
-    overrideComp?: ManagerCompetitionKey
+    overrideComp?: ManagerCompetitionKey,
+    frozenCtx?: { matchday: number; opponentId: string } | null,
+    homeGoalScorerIds: string[] = []
   ) => {
-    const activeComp = overrideComp ?? career.activeCompetition;
+    const activeComp = overrideComp ?? 'league';
+    const matchInfo = frozenCtx ?? lockedMatch ?? {
+      matchday: career.matchday,
+      opponentId: opponent.id,
+    };
+    const playedMatchday = matchInfo.matchday;
+    const playedOpp =
+      EGYPTIAN_CLUBS.find((c) => c.id === matchInfo.opponentId) || opponent;
+
     const won = hScore > aScore;
     const draw = hScore === aScore;
     // Dynamic rewards in thousands: Win +100,000, Draw +50,000, Loss +10,000
@@ -960,69 +1025,60 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     const mvp =
       career.squad.find((p) => p.id === mvpId) || starters[9] || starters[10] || starters[0];
 
-    const comp = { ...career.competitions };
-    const newTrophies = [...career.trophies];
-    if (activeComp === 'league') {
-      comp.leaguePlayed += 1;
-      if (won) {
-        comp.leagueWon += 1;
-        comp.leaguePoints += 3;
-        comp.leagueRank = Math.max(1, comp.leagueRank - 1);
-      } else if (draw) {
-        comp.leagueDraw += 1;
-        comp.leaguePoints += 1;
-      } else {
-        comp.leagueLost += 1;
-        comp.leagueRank = Math.min(18, comp.leagueRank + 1);
-      }
-    } else if (activeComp === 'cup') {
-      if (won) {
-        if (comp.cupStage === 'qf') comp.cupStage = 'sf';
-        else if (comp.cupStage === 'sf') comp.cupStage = 'final';
-        else if (comp.cupStage === 'final') {
-          comp.cupStage = 'won';
-          newTrophies.push(`كأس مصر (الموسم ${career.seasonNumber})`);
-        }
-      } else {
-        comp.cupStage = 'eliminated';
-      }
-    } else if (activeComp === 'super_cup') {
-      comp.superCupStage = won ? 'won' : 'lost';
-      if (won) newTrophies.push(`كأس السوبر (الموسم ${career.seasonNumber})`);
-    } else if (activeComp === 'league_cup') {
-      if (won) {
-        if (comp.leagueCupStage === 'qf') comp.leagueCupStage = 'sf';
-        else if (comp.leagueCupStage === 'sf') comp.leagueCupStage = 'final';
-        else if (comp.leagueCupStage === 'final') {
-          comp.leagueCupStage = 'won';
-          newTrophies.push(`كأس الرابطة (الموسم ${career.seasonNumber})`);
-        }
-      } else {
-        comp.leagueCupStage = 'eliminated';
-      }
+    const schedule =
+      career.leagueSchedule && career.leagueSchedule.length === 34
+        ? career.leagueSchedule
+        : generateManagerDoubleRoundRobinSchedule();
+    const baseStandings =
+      career.leagueStandings && career.leagueStandings.length === EGYPTIAN_CLUBS.length
+        ? career.leagueStandings
+        : createInitialManagerStandings();
+    const baseScorers =
+      career.leagueScorers && career.leagueScorers.length >= EGYPTIAN_CLUBS.length * 10
+        ? career.leagueScorers
+        : buildInitialManagerLeagueScorers(club.id, career.squad);
+
+    const effectiveGoalIds =
+      homeGoalScorerIds.length > 0
+        ? homeGoalScorerIds
+        : Array.from({ length: hScore }, (_, idx) =>
+            idx === 0 && mvp?.id ? mvp.id : starters[Math.min(10, 8 + (idx % 3))]?.id || ''
+          ).filter(Boolean);
+
+    const goalCountMap = new Map<string, number>();
+    for (const gid of effectiveGoalIds) {
+      goalCountMap.set(gid, (goalCountMap.get(gid) || 0) + 1);
     }
 
-    const rawNextMatchday = career.matchday + 1;
+    const { nextStandings, nextScorers, userRank } = advanceManagerLeagueRound({
+      standings: baseStandings,
+      schedule,
+      scorers: baseScorers,
+      matchday: playedMatchday,
+      userClubId: club.id,
+      opponentClubId: playedOpp.id,
+      userScore: hScore,
+      oppScore: aScore,
+      userGoalScorerIds: effectiveGoalIds,
+      userMvpId: mvp?.id,
+    });
+
+    const userRow = nextStandings.find((r) => r.clubId === club.id);
+    const comp = {
+      ...career.competitions,
+      leaguePlayed: userRow?.played ?? career.competitions.leaguePlayed + 1,
+      leagueWon: userRow?.won ?? career.competitions.leagueWon,
+      leagueDraw: userRow?.draw ?? career.competitions.leagueDraw,
+      leagueLost: userRow?.lost ?? career.competitions.leagueLost,
+      leaguePoints: userRow?.points ?? career.competitions.leaguePoints,
+      leagueRank: userRank,
+    };
+
+    const rawNextMatchday = playedMatchday + 1;
     const seasonFinished = rawNextMatchday > 34;
-    const nextMatchday = seasonFinished ? 1 : rawNextMatchday;
-    const nextSeasonNumber = seasonFinished ? career.seasonNumber + 1 : career.seasonNumber;
+    const nextMatchday = seasonFinished ? 34 : rawNextMatchday;
     const nextWindow = computeTransferWindowForMatchday(nextMatchday);
-    const finalComp = seasonFinished
-      ? {
-          leaguePlayed: 0,
-          leaguePoints: 0,
-          leagueWon: 0,
-          leagueDraw: 0,
-          leagueLost: 0,
-          leagueRank: Math.max(1, Math.min(18, comp.leagueRank)),
-          cupStage: 'qf' as const,
-          superCupStage: 'available' as const,
-          leagueCupStage: 'qf' as const,
-        }
-      : {
-          ...comp,
-          leaguePlayed: Math.min(34, comp.leaguePlayed),
-        };
+
     const nextConf = Math.max(
       20,
       Math.min(100, career.boardConfidence + (won ? 7 : draw ? 1 : -6))
@@ -1033,21 +1089,39 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     );
 
     const updatedSquad: ManagerPlayer[] = career.squad.map((p): ManagerPlayer => {
-      const scoredBy = won && p.id === mvp?.id ? 1 : 0;
+      const scoredBy = goalCountMap.get(p.id) || 0;
       const newVal = Math.max(
         90_000,
         Math.round(p.marketValue + (won ? 6_000 : -3_000) + scoredBy * 10_000)
       );
       return {
         ...p,
-        stamina: seasonFinished ? 96 : Math.max(55, p.stamina - (p.starter ? 14 : 0)),
-        goals: seasonFinished ? 0 : p.goals + scoredBy,
+        stamina: Math.max(55, p.stamina - (p.starter ? 14 : 0)),
+        goals: p.goals + scoredBy,
         yellowCard: false,
         redCard: false,
         marketValue: newVal,
         formScore: Math.max(4, Math.min(10, p.formScore + (won ? 1 : -1))),
       };
     });
+
+    const newTrophies = [...career.trophies];
+    let pendingSeasonAwards = career.pendingSeasonAwards ?? null;
+    let seasonBonusTotal = winBonus;
+
+    if (seasonFinished) {
+      pendingSeasonAwards = computeManagerSeasonAwards({
+        seasonNumber: career.seasonNumber,
+        standings: nextStandings,
+        scorers: nextScorers,
+        userClubId: club.id,
+        managerName: career.managerName || 'النبراوي',
+      });
+      seasonBonusTotal += pendingSeasonAwards.prizeCoins;
+      if (pendingSeasonAwards.userWonLeague) {
+        newTrophies.push(`الدوري المصري الممتاز (الموسم ${career.seasonNumber})`);
+      }
+    }
 
     const offer = pickHarderClubOffer(career.clubId, nextConf, nextSpirit);
     const unlockedTransfers = Boolean(career.seasonEndedOfferUnlocked) || seasonFinished;
@@ -1056,10 +1130,9 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
     onUpdateCareer({
       ...career,
       activeCompetition: activeComp,
-      seasonNumber: nextSeasonNumber,
       matchday: nextMatchday,
       restDaysRemaining: 0,
-      budget: career.budget + winBonus,
+      budget: career.budget + seasonBonusTotal,
       teamSpirit: nextSpirit,
       boardConfidence: nextConf,
       secretTacticsCampActive: false,
@@ -1070,24 +1143,80 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
         nextWindow !== career.transferWindow || seasonFinished
           ? 0
           : career.transfersSignedThisWindow,
-      competitions: finalComp,
+      competitions: comp,
       trophies: newTrophies,
       squad: updatedSquad,
       pendingClubOffer: offer,
       seasonEndedOfferUnlocked: unlockedTransfers,
+      leagueSchedule: schedule,
+      leagueStandings: nextStandings,
+      leagueScorers: nextScorers,
+      pendingSeasonAwards,
     });
 
+    setLockedMatch(null);
     setLastReport({
       homeScore: hScore,
       awayScore: aScore,
       mvpName: isRtl ? mvp?.nameAr || '' : mvp?.nameEn || '',
       budgetEarned: winBonus,
+      opponentId: playedOpp.id,
+      opponentNameAr: playedOpp.nameAr,
+      opponentNameEn: playedOpp.nameEn,
+      matchdayPlayed: playedMatchday,
+      seasonFinished,
     });
     setScreen('report');
     showToast(
       isRtl
-        ? `انتهت المباراة! حصلت على +${winBonus.toLocaleString()} عملة مكافأة!`
-        : `Match finished! Earned +${winBonus.toLocaleString()} coins!`
+        ? `انتهت المباراة ضد ${playedOpp.nameAr}! +${winBonus.toLocaleString()} مكافأة`
+        : `Match finished vs ${playedOpp.nameEn}! +${winBonus.toLocaleString()} bonus`
+    );
+  };
+
+  const handleStartNextManagerSeason = () => {
+    soundEngine.playVictory();
+    const freshSchedule = generateManagerDoubleRoundRobinSchedule();
+    const freshStandings = createInitialManagerStandings();
+    const resetSquad: ManagerPlayer[] = career.squad.map((p) => ({
+      ...p,
+      goals: 0,
+      assists: 0,
+      stamina: 96,
+      yellowCard: false,
+      redCard: false,
+    }));
+    const freshScorers = buildInitialManagerLeagueScorers(club.id, resetSquad);
+    const nextSeasonNum = career.seasonNumber + 1;
+    onUpdateCareer({
+      ...career,
+      seasonNumber: nextSeasonNum,
+      matchday: 1,
+      transferWindow: computeTransferWindowForMatchday(1),
+      transfersSignedThisWindow: 0,
+      competitions: {
+        ...career.competitions,
+        leaguePlayed: 0,
+        leagueWon: 0,
+        leagueDraw: 0,
+        leagueLost: 0,
+        leaguePoints: 0,
+        leagueRank: 1,
+      },
+      squad: resetSquad,
+      leagueSchedule: freshSchedule,
+      leagueStandings: freshStandings,
+      leagueScorers: freshScorers,
+      pendingSeasonAwards: null,
+    });
+    setSeasonAwardsModalOpen(false);
+    setLastReport(null);
+    setScreen('hub');
+    setSection('home');
+    showToast(
+      isRtl
+        ? `بدأ الموسم ${nextSeasonNum} من الدوري المصري الممتاز!`
+        : `Season ${nextSeasonNum} of Egyptian Premier League kicked off!`
     );
   };
 
@@ -1396,6 +1525,22 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                   <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-black text-[#040924] shadow whitespace-nowrap">
                     {isRtl ? 'المدير الفني' : 'Manager Home'}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      navigateManagerSection(
+                        'standings',
+                        isRtl ? 'جدول الدوري' : 'League Table'
+                      );
+                    }}
+                    className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold text-cyan-200 hover:bg-white/10 transition whitespace-nowrap"
+                  >
+                    <ListOrdered className="h-3.5 w-3.5 text-cyan-300" />
+                    <span>
+                      {isRtl ? 'الترتيب' : 'Standings'} (#{career.competitions.leagueRank})
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleOpenClubOfferModal}
@@ -1765,6 +1910,14 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     type="button"
                     onClick={() => {
                       soundEngine.playClick();
+                      if (career.pendingSeasonAwards) {
+                        setSeasonAwardsModalOpen(true);
+                        return;
+                      }
+                      setLockedMatch({
+                        matchday: career.matchday,
+                        opponentId: opponent.id,
+                      });
                       setMatchChoiceOpen(true);
                     }}
                     className="group relative flex flex-col items-stretch focus:outline-none active:scale-95 transition"
@@ -1774,23 +1927,45 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                       className="mb-1 flex items-center justify-between gap-1 rounded-xl border border-cyan-300/45 bg-[#071538]/95 px-2 py-1 shadow-md"
                     >
                       <span className="truncate text-[8.5px] font-black text-[#facc15]">
-                        {isRtl ? `جولة ${career.matchday}/34` : `MD ${career.matchday}/34`}
+                        {career.pendingSeasonAwards
+                          ? isRtl
+                            ? 'نهاية الموسم'
+                            : 'Season End'
+                          : isRtl
+                          ? `جولة ${career.matchday}/34`
+                          : `MD ${career.matchday}/34`}
                       </span>
                       <span className="truncate text-[9.5px] font-black text-white">
-                        {isRtl
+                        {career.pendingSeasonAwards
+                          ? isRtl
+                            ? 'جوائز الموسم 🏆'
+                            : 'Awards 🏆'
+                          : isRtl
                           ? `${club.shortAr} VS ${opponent.shortAr}`
                           : `${club.shortEn} VS ${opponent.shortEn}`}
                       </span>
                     </div>
 
                     <div className="flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] shadow-[0_8px_22px_rgba(34,211,238,0.38)] transition group-hover:brightness-110 sm:h-13">
-                      <Play className="h-5 w-5 fill-white text-white sm:h-6 sm:w-6" />
+                      {career.pendingSeasonAwards ? (
+                        <Trophy className="h-5 w-5 text-[#fde047] sm:h-6 sm:w-6" />
+                      ) : (
+                        <Play className="h-5 w-5 fill-white text-white sm:h-6 sm:w-6" />
+                      )}
                     </div>
                     <span className="mt-1 max-w-full truncate text-[10px] font-black text-white sm:text-xs">
-                      {t.startMatchBtn}
+                      {career.pendingSeasonAwards
+                        ? isRtl
+                          ? 'تتويج الموسم'
+                          : 'Season Awards'
+                        : t.startMatchBtn}
                     </span>
                     <span className="hidden truncate text-[10px] font-semibold text-cyan-200/85 sm:block">
-                      {isRtl
+                      {career.pendingSeasonAwards
+                        ? isRtl
+                          ? `المركز #${career.pendingSeasonAwards.userRank}`
+                          : `Rank #${career.pendingSeasonAwards.userRank}`
+                        : isRtl
                         ? `${club.shortAr} VS ${opponent.shortAr}`
                         : `${club.shortEn} VS ${opponent.shortEn}`}
                     </span>
@@ -2202,16 +2377,251 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                     ? isRtl
                       ? 'التدريب الشخصي (ساعة لكل لاعب)'
                       : 'Personal Player Training (1 Hour)'
+                    : section === 'standings'
+                    ? isRtl
+                      ? `جدول الدوري المصري الممتاز · الموسم ${career.seasonNumber}`
+                      : `Egyptian Premier League Table · Season ${career.seasonNumber}`
                     : isRtl
                     ? 'سوق الانتقالات (الميركاتو)'
                     : 'Transfer Market'}
                 </h2>
                 <div className="flex items-center gap-2 text-[11px] font-black text-slate-300">
+                  {section === 'standings' && (
+                    <span className="rounded-lg bg-cyan-500/20 px-2.5 py-1 text-cyan-200 tabular-nums">
+                      {isRtl
+                        ? `الجولة ${career.competitions.leaguePlayed}/34 · فوز = 3 نقاط`
+                        : `Played ${career.competitions.leaguePlayed}/34 · Win = 3 Pts`}
+                    </span>
+                  )}
                   <span className="rounded-lg bg-black/45 px-2.5 py-1 text-[#f3d26b] tabular-nums">
                     💰 {career.budget.toLocaleString()}
                   </span>
                 </div>
               </div>
+
+          {/* SECTION: 18-CLUB LEAGUE STANDINGS, SEQUENTIAL SCHEDULE & SEASON AWARD LEADERS */}
+          {section === 'standings' && (() => {
+            const clubMap = new Map(EGYPTIAN_CLUBS.map((c) => [c.id, c]));
+            const scorersList = career.leagueScorers || [];
+            const topScorerNow = [...scorersList].sort((a, b) => b.goals - a.goals || b.rating - a.rating)[0];
+            const bestGkNow = [...scorersList]
+              .filter((s) => s.position === 'GK')
+              .sort((a, b) => b.cleanSheets - a.cleanSheets || b.rating - a.rating)[0];
+            const scheduleRounds = career.leagueSchedule || [];
+
+            return (
+              <div className="mx-auto grid max-w-6xl grid-cols-1 gap-3 lg:grid-cols-12">
+                {/* 18-Club League Standings Table */}
+                <div className="overflow-hidden rounded-2xl border border-white/15 bg-[#0c1428] lg:col-span-8">
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-white/10 bg-black/40 text-[10px] font-black text-slate-400">
+                          <th className="px-2.5 py-2 text-center">#</th>
+                          <th className="px-2.5 py-2 text-start">
+                            {isRtl ? 'النادي' : 'Club'}
+                          </th>
+                          <th className="px-2 py-2 text-center">
+                            {isRtl ? 'لعب' : 'P'}
+                          </th>
+                          <th className="px-2 py-2 text-center text-emerald-300">
+                            {isRtl ? 'فاز' : 'W'}
+                          </th>
+                          <th className="px-2 py-2 text-center text-amber-300">
+                            {isRtl ? 'تعادل' : 'D'}
+                          </th>
+                          <th className="px-2 py-2 text-center text-red-300">
+                            {isRtl ? 'خسر' : 'L'}
+                          </th>
+                          <th className="px-2 py-2 text-center">+/-</th>
+                          <th className="px-2.5 py-2 text-center text-[#f3d26b]">
+                            {isRtl ? 'نقاط' : 'PTS'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {sortedStandings.map((row, idx) => {
+                          const c = clubMap.get(row.clubId);
+                          if (!c) return null;
+                          const isUser = c.id === club.id;
+                          const gd = row.goalsFor - row.goalsAgainst;
+                          const rank = idx + 1;
+                          return (
+                            <tr
+                              key={c.id}
+                              className={
+                                isUser
+                                  ? 'bg-[#d4af37]/18 font-black text-white'
+                                  : 'hover:bg-white/[0.03] text-slate-200'
+                              }
+                            >
+                              <td className="px-2.5 py-1.5 text-center tabular-nums">
+                                <span
+                                  className={`inline-flex h-5 w-5 items-center justify-center rounded-md text-[10px] font-black ${
+                                    rank === 1
+                                      ? 'bg-[#d4af37] text-[#07080b]'
+                                      : rank <= 4
+                                      ? 'bg-emerald-500/25 text-emerald-300'
+                                      : rank >= 16
+                                      ? 'bg-red-500/25 text-red-300'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {rank}
+                                </span>
+                              </td>
+                              <td className="px-2.5 py-1.5">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/50"
+                                    style={{
+                                      background: `linear-gradient(135deg, ${c.primary}, ${c.secondary})`,
+                                    }}
+                                  />
+                                  <span className="truncate font-extrabold">
+                                    {isRtl ? c.nameAr : c.nameEn}
+                                  </span>
+                                  {isUser && (
+                                    <span className="rounded bg-[#d4af37] px-1.5 py-0.5 text-[9px] font-black text-[#07080b]">
+                                      {isRtl ? 'أنت' : 'YOU'}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-2 py-1.5 text-center tabular-nums">
+                                {row.played}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-bold text-emerald-300 tabular-nums">
+                                {row.won}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-bold text-amber-300 tabular-nums">
+                                {row.draw}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-bold text-red-300 tabular-nums">
+                                {row.lost}
+                              </td>
+                              <td className="px-2 py-1.5 text-center tabular-nums">
+                                {gd > 0 ? `+${gd}` : gd}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-center font-display text-xs font-black text-[#facc15] tabular-nums">
+                                {row.points}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Right Column: Live Season Award Leaders + Ordered Sequential Fixtures */}
+                <div className="flex flex-col gap-3 lg:col-span-4">
+                  <div className="space-y-2 rounded-2xl border border-[#d4af37]/40 bg-[#0c1428] p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-black text-[#f3d26b]">
+                      <Trophy className="h-4 w-4" />
+                      <span>
+                        {isRtl ? 'سباق جوائز نهاية الموسم' : 'Season Award Leaders'}
+                      </span>
+                    </div>
+
+                    {topScorerNow && (
+                      <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs">
+                        <div>
+                          <div className="text-[10px] font-bold text-cyan-300">
+                            ⚽ {isRtl ? 'هداف الدوري الحالي' : 'Top Scorer'}
+                          </div>
+                          <div className="font-black text-white">
+                            {isRtl ? topScorerNow.nameAr : topScorerNow.nameEn}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {isRtl
+                              ? clubMap.get(topScorerNow.clubId)?.shortAr
+                              : clubMap.get(topScorerNow.clubId)?.shortEn}
+                          </div>
+                        </div>
+                        <span className="rounded-lg bg-[#d4af37]/20 px-2.5 py-1 font-display text-sm font-black text-[#facc15] tabular-nums">
+                          {topScorerNow.goals}
+                        </span>
+                      </div>
+                    )}
+
+                    {bestGkNow && (
+                      <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs">
+                        <div>
+                          <div className="text-[10px] font-bold text-emerald-300">
+                            🧤 {isRtl ? 'أفضل حارس (شباك نظيفة)' : 'Clean Sheet Leader'}
+                          </div>
+                          <div className="font-black text-white">
+                            {isRtl ? bestGkNow.nameAr : bestGkNow.nameEn}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {isRtl
+                              ? clubMap.get(bestGkNow.clubId)?.shortAr
+                              : clubMap.get(bestGkNow.clubId)?.shortEn}
+                          </div>
+                        </div>
+                        <span className="rounded-lg bg-emerald-500/20 px-2.5 py-1 font-display text-sm font-black text-emerald-300 tabular-nums">
+                          {bestGkNow.cleanSheets}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Ordered 34-Matchday Club Schedule */}
+                  <div className="flex max-h-[320px] flex-col rounded-2xl border border-white/15 bg-[#0c1428] p-3">
+                    <div className="mb-2 text-xs font-black text-cyan-300">
+                      {isRtl
+                        ? 'جدول مبارياتك بالترتيب (1 → 34)'
+                        : 'Sequential Fixtures (MD 1 → 34)'}
+                    </div>
+                    <div className="flex flex-1 flex-col gap-1.5 overflow-y-auto pr-1">
+                      {Array.from({ length: 34 }, (_, rIdx) => {
+                        const md = rIdx + 1;
+                        const oppId = getScheduledManagerOpponentId(
+                          scheduleRounds,
+                          md,
+                          club.id
+                        );
+                        const oppC = clubMap.get(oppId);
+                        const playedCount = career.competitions.leaguePlayed;
+                        const isDone = md <= playedCount;
+                        const isCurrent =
+                          !career.pendingSeasonAwards && md === career.matchday;
+                        return (
+                          <div
+                            key={md}
+                            className={`flex items-center justify-between rounded-xl border px-2.5 py-1.5 text-[11px] font-bold ${
+                              isCurrent
+                                ? 'border-cyan-400 bg-cyan-950/60 text-white'
+                                : isDone
+                                ? 'border-white/5 bg-black/25 text-slate-400'
+                                : 'border-white/10 bg-black/40 text-slate-200'
+                            }`}
+                          >
+                            <span className="font-mono text-[10px] text-[#f3d26b] tabular-nums">
+                              #{md}
+                            </span>
+                            <span className="truncate px-2">
+                              {oppC ? (isRtl ? oppC.nameAr : oppC.nameEn) : oppId}
+                            </span>
+                            <span className="text-[10px]">
+                              {isCurrent
+                                ? isRtl
+                                  ? '◀ القادمة'
+                                  : '◀ Next'
+                                : isDone
+                                ? '✓'
+                                : `OVR ${oppC?.rating ?? ''}`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* SECTION 2: TEAM TACTICS (HORIZONTAL STRIPS + INTEGRATED CAMPS) & PLAYER DIALOGUE */}
           {section === 'tactics' && (
@@ -3019,36 +3429,56 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
         );
       })()}
 
-      {/* SCREEN 2: OSM-STYLE MATCH BROADCAST (REF IMAGE 1) */}
-      {screen === 'broadcast' && (
-        <MatchBroadcastView
-          lang={lang}
-          homeClub={club}
-          awayClub={opponent}
-          managerName={career.managerName || 'النبراوي'}
-          squad={career.squad}
-          opponentRating={opponent.rating}
-          teamMentality={career.teamMentality}
-          playStyle={career.playStyle}
-          secretTacticsActive={career.secretTacticsCampActive}
-          secretTrainingActive={career.secretTrainingCampActive}
-          opponentAnalysisActive={career.opponentAnalysisActive}
-          matchday={career.matchday}
-          onExitBack={() => setScreen('hub')}
-          onCompleteMatch={(hs, as, mvpId) =>
-            handleFinishMatch(hs, as, mvpId, career.activeCompetition)
-          }
-        />
-      )}
+      {/* SCREEN 2: OSM-STYLE MATCH BROADCAST (LOCKED OPPONENT MATCHING PREVIEW & CHOICE) */}
+      {screen === 'broadcast' && (() => {
+        const matchOpp =
+          EGYPTIAN_CLUBS.find((c) => c.id === lockedMatch?.opponentId) || opponent;
+        const matchMd = lockedMatch?.matchday || career.matchday;
+        return (
+          <MatchBroadcastView
+            lang={lang}
+            homeClub={club}
+            awayClub={matchOpp}
+            managerName={career.managerName || 'النبراوي'}
+            squad={career.squad}
+            opponentRating={matchOpp.rating}
+            teamMentality={career.teamMentality}
+            playStyle={career.playStyle}
+            secretTacticsActive={career.secretTacticsCampActive}
+            secretTrainingActive={career.secretTrainingCampActive}
+            opponentAnalysisActive={career.opponentAnalysisActive}
+            matchday={matchMd}
+            onExitBack={() => {
+              setLockedMatch(null);
+              setScreen('hub');
+            }}
+            onCompleteMatch={(hs, as, mvpId, scorerIds) =>
+              handleFinishMatch(
+                hs,
+                as,
+                mvpId,
+                'league',
+                { matchday: matchMd, opponentId: matchOpp.id },
+                scorerIds || []
+              )
+            }
+          />
+        );
+      })()}
 
-      {/* SCREEN 3: POST-MATCH RESULT & DUES (NO PRESS CONFERENCES!) */}
+      {/* SCREEN 3: POST-MATCH RESULT & DUES (FROZEN OPPONENT FROM PLAYED MATCH!) */}
       {screen === 'report' && lastReport && (
         <div className="flex flex-1 items-center justify-center overflow-y-auto p-4">
           <div className="w-full max-w-xl rounded-2xl border-2 border-[#d4af37]/70 bg-[#0a1226] p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div className="flex items-center gap-2 text-base font-black text-[#f3d26b]">
                 <Award className="h-5 w-5" />
-                <span>{t.managerReportTitle}</span>
+                <span>
+                  {t.managerReportTitle} ·{' '}
+                  {isRtl
+                    ? `الجولة ${lastReport.matchdayPlayed}/34`
+                    : `MD ${lastReport.matchdayPlayed}/34`}
+                </span>
               </div>
               <span className="rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-black text-emerald-300 tabular-nums">
                 +{lastReport.budgetEarned.toLocaleString()}{' '}
@@ -3064,13 +3494,20 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                 {lastReport.homeScore} - {lastReport.awayScore}
               </div>
               <div className="font-black text-slate-200">
-                {isRtl ? opponent.nameAr : opponent.nameEn}
+                {isRtl ? lastReport.opponentNameAr : lastReport.opponentNameEn}
               </div>
             </div>
 
-            <div className="text-xs font-bold text-cyan-300">
-              ⭐ {isRtl ? 'نجم المباراة:' : 'Man of the Match:'}{' '}
-              <span className="text-white">{lastReport.mvpName}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-cyan-300">
+              <span>
+                ⭐ {isRtl ? 'نجم المباراة:' : 'Man of the Match:'}{' '}
+                <span className="text-white">{lastReport.mvpName}</span>
+              </span>
+              <span className="rounded-md bg-white/10 px-2.5 py-1 text-[#facc15] tabular-nums">
+                {isRtl
+                  ? `الترتيب: #${career.competitions.leagueRank} (${career.competitions.leaguePoints} نقطة)`
+                  : `Rank #${career.competitions.leagueRank} (${career.competitions.leaguePoints} pts)`}
+              </span>
             </div>
 
             <button
@@ -3079,68 +3516,268 @@ export const ManagerModeView: React.FC<ManagerModeViewProps> = ({
                 soundEngine.playClick();
                 setScreen('hub');
                 setSection('home');
+                if (lastReport.seasonFinished || career.pendingSeasonAwards) {
+                  setSeasonAwardsModalOpen(true);
+                }
               }}
               className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#d4af37] text-sm font-black text-[#07080b] hover:bg-[#f0cd5e]"
             >
-              <RefreshCw className="h-4 w-4" />
-              <span>{t.mainMenu}</span>
+              {lastReport.seasonFinished || career.pendingSeasonAwards ? (
+                <>
+                  <Trophy className="h-4 w-4" />
+                  <span>
+                    {isRtl
+                      ? 'عرض جوائز ونهاية الموسم 🏆'
+                      : 'View Season Awards 🏆'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-4 w-4" />
+                  <span>{t.mainMenu}</span>
+                </>
+              )}
             </button>
           </div>
         </div>
       )}
 
       {/* MATCH ENTRY CHOICE MODAL ("مشاهدة" vs "تخطي" + "العودة") */}
-      {matchChoiceOpen && (
-        <div className="fixed inset-0 z-[88] flex items-center justify-center bg-black/88 p-4">
-          <div className="w-full max-w-md rounded-2xl border-2 border-[#d4af37]/75 bg-[#091227] p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <div className="text-sm font-black text-[#f3d26b]">
-                {isRtl
-                  ? `مباراة الجولة ${career.matchday}/34`
-                  : `Matchday ${career.matchday}/34`}
+      {matchChoiceOpen && (() => {
+        const modalOpp =
+          EGYPTIAN_CLUBS.find((c) => c.id === lockedMatch?.opponentId) || opponent;
+        const modalMd = lockedMatch?.matchday || career.matchday;
+        return (
+          <div className="fixed inset-0 z-[88] flex items-center justify-center bg-black/88 p-4">
+            <div className="w-full max-w-md rounded-2xl border-2 border-[#d4af37]/75 bg-[#091227] p-5 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                <div className="text-sm font-black text-[#f3d26b]">
+                  {isRtl
+                    ? `مباراة الجولة ${modalMd}/34`
+                    : `Matchday ${modalMd}/34`}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMatchChoiceOpen(false);
+                    setLockedMatch(null);
+                  }}
+                  className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-black text-slate-200 hover:bg-white/10"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>{t.back}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setMatchChoiceOpen(false)}
-                className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-black text-slate-200 hover:bg-white/10"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                <span>{t.back}</span>
-              </button>
-            </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/45 px-4 py-3 text-center">
-              <span className="text-sm font-black text-white">
-                {isRtl ? club.nameAr : club.nameEn}
-              </span>
-              <span className="text-sm font-black text-[#facc15]">VS</span>
-              <span className="text-sm font-black text-cyan-200">
-                {isRtl ? opponent.nameAr : opponent.nameEn}
-              </span>
-            </div>
+              <div className="flex items-center justify-between rounded-xl border border-white/10 bg-black/45 px-4 py-3 text-center">
+                <span className="text-sm font-black text-white">
+                  {isRtl ? club.nameAr : club.nameEn}
+                </span>
+                <span className="text-sm font-black text-[#facc15]">VS</span>
+                <span className="text-sm font-black text-cyan-200">
+                  {isRtl ? modalOpp.nameAr : modalOpp.nameEn}
+                </span>
+              </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => handleLaunchBroadcast(activeSequentialComp)}
-                className="flex min-h-[52px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] text-sm font-black text-white shadow-lg hover:brightness-110 active:scale-95"
-              >
-                <Eye className="h-4 w-4" />
-                <span>{isRtl ? 'مشاهدة' : 'Watch'}</span>
-              </button>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleLaunchBroadcast(activeSequentialComp)}
+                  className="flex min-h-[52px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-br from-[#22d3ee] to-[#0284c7] text-sm font-black text-white shadow-lg hover:brightness-110 active:scale-95"
+                >
+                  <Eye className="h-4 w-4" />
+                  <span>{isRtl ? 'مشاهدة' : 'Watch'}</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleSkipMatch(activeSequentialComp)}
-                className="flex min-h-[52px] items-center justify-center gap-2 rounded-2xl border border-[#d4af37]/70 bg-[#d4af37] text-sm font-black text-[#07080b] shadow-lg hover:bg-[#f0cd5e] active:scale-95"
-              >
-                <SkipForward className="h-4 w-4" />
-                <span>{isRtl ? 'تخطي' : 'Skip'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleSkipMatch(activeSequentialComp)}
+                  className="flex min-h-[52px] items-center justify-center gap-2 rounded-2xl border border-[#d4af37]/70 bg-[#d4af37] text-sm font-black text-[#07080b] shadow-lg hover:bg-[#f0cd5e] active:scale-95"
+                >
+                  <SkipForward className="h-4 w-4" />
+                  <span>{isRtl ? 'تخطي' : 'Skip'}</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* END-OF-SEASON MANAGER LEAGUE AWARDS CEREMONY MODAL */}
+      {seasonAwardsModalOpen && career.pendingSeasonAwards && (() => {
+        const awards = career.pendingSeasonAwards;
+        const clubMap = new Map(EGYPTIAN_CLUBS.map((c) => [c.id, c]));
+        const champClub = clubMap.get(awards.championClubId) || club;
+        const gkClub = clubMap.get(awards.bestGoalkeeper.clubId);
+        const mvpClub = clubMap.get(awards.bestPlayer.clubId);
+        const scorerClub = clubMap.get(awards.topScorer.clubId);
+        const mgrClub = clubMap.get(awards.bestManager.clubId);
+
+        return (
+          <div className="fixed inset-0 z-[92] flex items-center justify-center bg-black/90 p-3 sm:p-4">
+            <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-y-auto rounded-2xl border-2 border-[#d4af37] bg-gradient-to-b from-[#0b1633] via-[#081024] to-[#050914] p-4 shadow-2xl sm:p-5">
+              {/* Header */}
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#d4af37] text-[#07080b] shadow-lg">
+                    <Trophy className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-black text-[#fde047] sm:text-lg">
+                      {isRtl
+                        ? `حفل ختام وجوائز الدوري · الموسم ${awards.seasonNumber}`
+                        : `League End Awards · Season ${awards.seasonNumber}`}
+                    </h2>
+                    <div className="text-xs font-bold text-slate-300">
+                      {isRtl
+                        ? `بطل الدوري: ${champClub.nameAr} · مركزك: #${awards.userRank} (${awards.userPoints} نقطة)`
+                        : `Champion: ${champClub.nameEn} · Your Rank: #${awards.userRank} (${awards.userPoints} pts)`}
+                    </div>
+                  </div>
+                </div>
+                <span className="rounded-xl bg-emerald-500/20 px-3 py-1.5 text-xs font-black text-emerald-300 tabular-nums">
+                  +{awards.prizeCoins.toLocaleString()} 💰
+                </span>
+              </div>
+
+              {/* 4 Individual Season Awards Cards */}
+              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {/* 1. Best Goalkeeper */}
+                <div className="flex items-center gap-3 rounded-2xl border border-emerald-400/45 bg-emerald-950/25 p-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-2xl">
+                    🧤
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-black text-emerald-300">
+                      {isRtl ? 'أحسن حارس مرمى' : 'Best Goalkeeper'}
+                    </div>
+                    <div className="truncate text-sm font-black text-white">
+                      {isRtl
+                        ? awards.bestGoalkeeper.nameAr
+                        : awards.bestGoalkeeper.nameEn}
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-300">
+                      {gkClub ? (isRtl ? gkClub.nameAr : gkClub.nameEn) : ''} ·{' '}
+                      <span className="text-emerald-300 tabular-nums">
+                        {awards.bestGoalkeeper.cleanSheets}{' '}
+                        {isRtl ? 'كلين شيت' : 'Clean Sheets'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Best Player */}
+                <div className="flex items-center gap-3 rounded-2xl border border-cyan-400/45 bg-cyan-950/25 p-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-cyan-500/20 text-cyan-300">
+                    <Star className="h-6 w-6 fill-current" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-black text-cyan-300">
+                      {isRtl ? 'أحسن لاعب في الدوري' : 'Player of the Season'}
+                    </div>
+                    <div className="truncate text-sm font-black text-white">
+                      {isRtl
+                        ? awards.bestPlayer.nameAr
+                        : awards.bestPlayer.nameEn}
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-300">
+                      {mvpClub ? (isRtl ? mvpClub.nameAr : mvpClub.nameEn) : ''} ·{' '}
+                      <span className="text-cyan-300 tabular-nums">
+                        OVR {awards.bestPlayer.rating} · {awards.bestPlayer.goals}{' '}
+                        {isRtl ? 'هدف' : 'G'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Top Scorer */}
+                <div className="flex items-center gap-3 rounded-2xl border border-[#facc15]/55 bg-amber-950/25 p-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#facc15]/20 text-2xl">
+                    ⚽
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-black text-[#fde047]">
+                      {isRtl ? 'هداف الدوري (الحذاء الذهبي)' : 'League Top Scorer'}
+                    </div>
+                    <div className="truncate text-sm font-black text-white">
+                      {isRtl
+                        ? awards.topScorer.nameAr
+                        : awards.topScorer.nameEn}
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-300">
+                      {scorerClub ? (isRtl ? scorerClub.nameAr : scorerClub.nameEn) : ''} ·{' '}
+                      <span className="text-[#fde047] tabular-nums">
+                        {awards.topScorer.goals} {isRtl ? 'هدفاً' : 'Goals'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Best Manager */}
+                <div className="flex items-center gap-3 rounded-2xl border border-purple-400/45 bg-purple-950/25 p-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-purple-500/20 text-purple-300">
+                    <Crown className="h-6 w-6" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-black text-purple-300">
+                      {isRtl ? 'أفضل مدرب في الموسم' : 'Manager of the Season'}
+                    </div>
+                    <div className="truncate text-sm font-black text-white">
+                      {isRtl
+                        ? awards.bestManager.managerNameAr
+                        : awards.bestManager.managerNameEn}
+                      {awards.bestManager.isUser && (
+                        <span className="ms-1.5 rounded bg-[#d4af37] px-1.5 py-0.5 text-[9px] font-black text-[#07080b]">
+                          {isRtl ? 'أنت 🏆' : 'YOU 🏆'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-300">
+                      {mgrClub ? (isRtl ? mgrClub.nameAr : mgrClub.nameEn) : ''} ·{' '}
+                      <span className="text-purple-200 tabular-nums">
+                        {awards.bestManager.points} {isRtl ? 'نقطة' : 'PTS'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Actions: Start New Season + Check Official Club Offer if Unlocked */}
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleStartNextManagerSeason}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#d4af37] px-4 text-sm font-black text-[#07080b] shadow-lg hover:bg-[#f0cd5e] active:scale-95"
+                >
+                  <Medal className="h-4 w-4" />
+                  <span>
+                    {isRtl
+                      ? `بدء الموسم ${awards.seasonNumber + 1}`
+                      : `Start Season ${awards.seasonNumber + 1}`}
+                  </span>
+                </button>
+
+                {career.pendingClubOffer && career.seasonEndedOfferUnlocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      setSeasonAwardsModalOpen(false);
+                      setShowClubSwitcher(true);
+                    }}
+                    className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-400/70 bg-emerald-950/60 px-4 text-xs font-black text-emerald-200 hover:bg-emerald-900/70"
+                  >
+                    <Building2 className="h-4 w-4" />
+                    <span>
+                      {isRtl ? 'عرض انتقال رسمي' : 'Official Club Offer'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* END-OF-SEASON OFFICIAL CLUB OFFER SWITCHER MODAL */}
       {showClubSwitcher && (

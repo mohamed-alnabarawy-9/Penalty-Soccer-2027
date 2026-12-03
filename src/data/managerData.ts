@@ -2,9 +2,12 @@ import { EGYPTIAN_CLUBS } from './customization';
 import {
   ManagerCareerState,
   ManagerClubOffer,
+  ManagerLeagueRow,
+  ManagerLeagueScorer,
   ManagerPlayer,
   ManagerPosition,
   ManagerPressChoice,
+  ManagerSeasonAwards,
   ManagerTransferTarget,
 } from '../types/manager';
 
@@ -827,6 +830,499 @@ export function createInitialManagerCareer(clubId: string): ManagerCareerState {
     activeTraining: null,
     seasonEndedOfferUnlocked: false,
     thousandsUnifiedV1: true,
+    leagueSchedule: generateManagerDoubleRoundRobinSchedule(),
+    leagueStandings: createInitialManagerStandings(),
+    leagueScorers: buildInitialManagerLeagueScorers(club.id, squad),
+    pendingSeasonAwards: null,
+  };
+}
+
+export function generateManagerDoubleRoundRobinSchedule(): [string, string][][] {
+  // Deterministic 18-club Berger round-robin so every club faces all 17 opponents once in rounds 1..17
+  // and once more (reversed home/away) in rounds 18..34 in exact sequential order.
+  const ids = EGYPTIAN_CLUBS.map((c) => c.id);
+  const n = ids.length; // 18
+  const roundsCount = n - 1; // 17
+  const half = n / 2; // 9
+  const firstLeg: [string, string][][] = [];
+
+  const fixed = ids[0];
+  const rotating = ids.slice(1);
+
+  for (let r = 0; r < roundsCount; r++) {
+    const roundMatches: [string, string][] = [];
+    const firstOpponent = rotating[0];
+    roundMatches.push(
+      r % 2 === 0 ? [fixed, firstOpponent] : [firstOpponent, fixed]
+    );
+    for (let i = 1; i < half; i++) {
+      const teamA = rotating[i];
+      const teamB = rotating[rotating.length - i];
+      roundMatches.push((r + i) % 2 === 0 ? [teamA, teamB] : [teamB, teamA]);
+    }
+    firstLeg.push(roundMatches);
+    const last = rotating.pop()!;
+    rotating.unshift(last);
+  }
+
+  const secondLeg: [string, string][][] = firstLeg.map((round) =>
+    round.map(([home, away]): [string, string] => [away, home])
+  );
+
+  return [...firstLeg, ...secondLeg];
+}
+
+export function createInitialManagerStandings(): ManagerLeagueRow[] {
+  return EGYPTIAN_CLUBS.map((c) => ({
+    clubId: c.id,
+    played: 0,
+    won: 0,
+    draw: 0,
+    lost: 0,
+    goalsFor: 0,
+    goalsAgainst: 0,
+    points: 0,
+  }));
+}
+
+export function sortManagerStandings(
+  rows: ManagerLeagueRow[]
+): ManagerLeagueRow[] {
+  const clubMap = new Map(EGYPTIAN_CLUBS.map((c) => [c.id, c]));
+  return [...rows].sort((a, b) => {
+    if (b.points !== a.points) return b.points - a.points;
+    const gdA = a.goalsFor - a.goalsAgainst;
+    const gdB = b.goalsFor - b.goalsAgainst;
+    if (gdB !== gdA) return gdB - gdA;
+    if (b.goalsFor !== a.goalsFor) return b.goalsFor - a.goalsFor;
+    const ratA = clubMap.get(a.clubId)?.rating ?? 60;
+    const ratB = clubMap.get(b.clubId)?.rating ?? 60;
+    return ratB - ratA;
+  });
+}
+
+export function getScheduledManagerOpponentId(
+  schedule: [string, string][][] | undefined,
+  matchday: number,
+  userClubId: string
+): string {
+  const safeRoundIdx = Math.max(0, Math.min(33, matchday - 1));
+  const round = schedule?.[safeRoundIdx];
+  if (round) {
+    const match = round.find(([a, b]) => a === userClubId || b === userClubId);
+    if (match) {
+      return match[0] === userClubId ? match[1] : match[0];
+    }
+  }
+  const others = EGYPTIAN_CLUBS.filter((c) => c.id !== userClubId);
+  return others[safeRoundIdx % Math.max(1, others.length)]?.id || EGYPTIAN_CLUBS[0].id;
+}
+
+export function buildInitialManagerLeagueScorers(
+  userClubId: string,
+  userSquad: ManagerPlayer[]
+): ManagerLeagueScorer[] {
+  const list: ManagerLeagueScorer[] = [];
+  for (const club of EGYPTIAN_CLUBS) {
+    if (club.id === userClubId) {
+      for (const p of userSquad) {
+        list.push({
+          playerId: p.id,
+          nameAr: p.nameAr,
+          nameEn: p.nameEn,
+          clubId: club.id,
+          position: p.position,
+          rating: p.rating,
+          goals: p.goals || 0,
+          assists: p.assists || 0,
+          cleanSheets: 0,
+        });
+      }
+      continue;
+    }
+    const baseRating = Math.max(66, Math.min(86, club.rating - 2));
+    const seeds = AUTHENTIC_CLUB_ROSTERS[club.id] || [];
+    seeds.forEach((seed, idx) => {
+      const rating = Math.max(64, Math.min(92, baseRating + seed.ovrOffset));
+      list.push({
+        playerId: `ls-${club.id}-${idx}`,
+        nameAr: seed.nameAr,
+        nameEn: seed.nameEn,
+        clubId: club.id,
+        position: seed.pos,
+        rating,
+        goals: 0,
+        assists: 0,
+        cleanSheets: 0,
+      });
+    });
+  }
+  return list;
+}
+
+export function syncUserSquadWithLeagueScorers(
+  scorers: ManagerLeagueScorer[],
+  userClubId: string,
+  userSquad: ManagerPlayer[]
+): ManagerLeagueScorer[] {
+  const cleanSheetMap = new Map(
+    scorers
+      .filter((s) => s.clubId === userClubId)
+      .map((s) => [s.playerId, s.cleanSheets])
+  );
+  const others = scorers.filter((s) => s.clubId !== userClubId);
+  const userEntries: ManagerLeagueScorer[] = userSquad.map((p) => ({
+    playerId: p.id,
+    nameAr: p.nameAr,
+    nameEn: p.nameEn,
+    clubId: userClubId,
+    position: p.position,
+    rating: p.rating,
+    goals: p.goals,
+    assists: p.assists,
+    cleanSheets: cleanSheetMap.get(p.id) || 0,
+  }));
+  return [...userEntries, ...others];
+}
+
+const AI_CLUB_MANAGERS: Record<string, { ar: string; en: string }> = {
+  'al-ahly': { ar: 'مارسيل كولر', en: 'M. Koller' },
+  zamalek: { ar: 'جوزيه جوميز', en: 'J. Gomes' },
+  pyramids: { ar: 'كرونسلاف يورتشيتش', en: 'K. Jurcic' },
+  'al-masry': { ar: 'علي ماهر', en: 'Ali Maher' },
+  ismaily: { ar: 'حمد إبراهيم', en: 'H. Ibrahim' },
+  'ittihad-alex': { ar: 'بابا فاسيليو', en: 'P. Vassiliou' },
+  'modern-sport': { ar: 'طلعت يوسف', en: 'T. Youssef' },
+  smouha: { ar: 'أحمد سامي', en: 'A. Samy' },
+  ceramica: { ar: 'أيمن الرمادي', en: 'A. El-Ramady' },
+  enppi: { ar: 'سيد ياسين', en: 'S. Yassin' },
+  petrojet: { ar: 'سيد عيد', en: 'S. Eid' },
+  'zed-fc': { ar: 'مجدي عبد العاطي', en: 'M. Abdel-Aaty' },
+  'national-bank': { ar: 'طارق مصطفى', en: 'T. Mostafa' },
+  'haras-hodoud': { ar: 'محمد يوسف', en: 'M. Youssef' },
+  'talaea-gaish': { ar: 'عبد الحميد بسيوني', en: 'A. Basyouni' },
+  pharco: { ar: 'أحمد خطاب', en: 'A. Khattab' },
+  'el-gouna': { ar: 'علاء عبد العال', en: 'A. Abdel-Aal' },
+  'ghazl-mahalla': { ar: 'شوقي غريب', en: 'S. Gharib' },
+};
+
+export function advanceManagerLeagueRound(params: {
+  standings: ManagerLeagueRow[];
+  schedule: [string, string][][];
+  scorers: ManagerLeagueScorer[];
+  matchday: number;
+  userClubId: string;
+  opponentClubId: string;
+  userScore: number;
+  oppScore: number;
+  userGoalScorerIds: string[];
+  userMvpId?: string;
+}): {
+  nextStandings: ManagerLeagueRow[];
+  nextScorers: ManagerLeagueScorer[];
+  userRank: number;
+} {
+  const {
+    standings,
+    schedule,
+    scorers,
+    matchday,
+    userClubId,
+    opponentClubId,
+    userScore,
+    oppScore,
+    userGoalScorerIds,
+    userMvpId,
+  } = params;
+
+  const clubMap = new Map(EGYPTIAN_CLUBS.map((c) => [c.id, c]));
+  const rows = standings.map((r) => ({ ...r }));
+  const rowMap = new Map(rows.map((r) => [r.clubId, r]));
+  const nextScorers = scorers.map((s) => ({ ...s }));
+
+  const creditClubGoals = (
+    clubId: string,
+    goalsCount: number,
+    concededCount: number,
+    explicitIds?: string[]
+  ) => {
+    const clubPlayers = nextScorers.filter((s) => s.clubId === clubId);
+    if (concededCount === 0) {
+      const gk =
+        clubPlayers.find((p) => p.position === 'GK') ||
+        clubPlayers[0];
+      if (gk) gk.cleanSheets += 1;
+    }
+    if (goalsCount <= 0) return;
+    const attackers = clubPlayers.filter(
+      (p) => p.position === 'FWD' || p.position === 'MID'
+    );
+    const pool = attackers.length > 0 ? attackers : clubPlayers;
+    if (pool.length === 0) return;
+
+    for (let g = 0; g < goalsCount; g++) {
+      let picked: ManagerLeagueScorer | undefined;
+      const explicitId = explicitIds?.[g];
+      if (explicitId) {
+        picked = clubPlayers.find((p) => p.playerId === explicitId);
+      }
+      if (!picked) {
+        // Weighted pick favoring top-rated forwards so a realistic Golden Boot race emerges
+        const sortedPool = [...pool].sort((a, b) => b.rating - a.rating);
+        const topPickRoll = Math.random();
+        picked =
+          topPickRoll < 0.42
+            ? sortedPool[0]
+            : topPickRoll < 0.72
+            ? sortedPool[Math.min(1, sortedPool.length - 1)]
+            : sortedPool[Math.floor(Math.random() * sortedPool.length)];
+      }
+      if (picked) {
+        picked.goals += 1;
+        const assisterCandidates = pool.filter((p) => p.playerId !== picked!.playerId);
+        if (assisterCandidates.length > 0) {
+          const assistPick =
+            assisterCandidates[Math.floor(Math.random() * assisterCandidates.length)];
+          assistPick.assists += 1;
+        }
+      }
+    }
+  };
+
+  // 1. Record User Match Result (Win = 3 pts, Draw = 1 pt, Loss = 0 pts)
+  const uRow = rowMap.get(userClubId);
+  const oRow = rowMap.get(opponentClubId);
+  if (uRow && oRow) {
+    uRow.played += 1;
+    oRow.played += 1;
+    uRow.goalsFor += userScore;
+    uRow.goalsAgainst += oppScore;
+    oRow.goalsFor += oppScore;
+    oRow.goalsAgainst += userScore;
+
+    if (userScore > oppScore) {
+      uRow.won += 1;
+      uRow.points += 3;
+      oRow.lost += 1;
+    } else if (userScore === oppScore) {
+      uRow.draw += 1;
+      uRow.points += 1;
+      oRow.draw += 1;
+      oRow.points += 1;
+    } else {
+      oRow.won += 1;
+      oRow.points += 3;
+      uRow.lost += 1;
+    }
+  }
+
+  const fallbackExplicit =
+    userGoalScorerIds.length > 0
+      ? userGoalScorerIds
+      : userMvpId && userScore > 0
+      ? [userMvpId]
+      : undefined;
+  creditClubGoals(userClubId, userScore, oppScore, fallbackExplicit);
+  creditClubGoals(opponentClubId, oppScore, userScore);
+
+  // 2. Simulate all other 8 fixtures in the exact same matchday round
+  const roundIdx = Math.max(0, Math.min(33, matchday - 1));
+  const roundFixtures = schedule[roundIdx] || [];
+  const otherMatches = roundFixtures.filter(
+    ([a, b]) =>
+      a !== userClubId &&
+      b !== userClubId &&
+      a !== opponentClubId &&
+      b !== opponentClubId
+  );
+
+  const pairsToSim: [string, string][] =
+    otherMatches.length > 0
+      ? otherMatches
+      : (() => {
+          const rem = EGYPTIAN_CLUBS.map((c) => c.id).filter(
+            (id) => id !== userClubId && id !== opponentClubId
+          );
+          const list: [string, string][] = [];
+          for (let i = 0; i + 1 < rem.length; i += 2) {
+            list.push([rem[i], rem[i + 1]]);
+          }
+          return list;
+        })();
+
+  for (const [idA, idB] of pairsToSim) {
+    const rowA = rowMap.get(idA);
+    const rowB = rowMap.get(idB);
+    const clubA = clubMap.get(idA);
+    const clubB = clubMap.get(idB);
+    if (!rowA || !rowB || !clubA || !clubB) continue;
+
+    const edge = (clubA.rating - clubB.rating) / 10;
+    const gA = Math.max(
+      0,
+      Math.min(4, Math.round(1.15 + edge * 0.45 + (Math.random() - 0.42) * 1.9))
+    );
+    const gB = Math.max(
+      0,
+      Math.min(4, Math.round(1.05 - edge * 0.42 + (Math.random() - 0.42) * 1.9))
+    );
+
+    rowA.played += 1;
+    rowB.played += 1;
+    rowA.goalsFor += gA;
+    rowA.goalsAgainst += gB;
+    rowB.goalsFor += gB;
+    rowB.goalsAgainst += gA;
+
+    if (gA > gB) {
+      rowA.won += 1;
+      rowA.points += 3;
+      rowB.lost += 1;
+    } else if (gB > gA) {
+      rowB.won += 1;
+      rowB.points += 3;
+      rowA.lost += 1;
+    } else {
+      rowA.draw += 1;
+      rowA.points += 1;
+      rowB.draw += 1;
+      rowB.points += 1;
+    }
+
+    creditClubGoals(idA, gA, gB);
+    creditClubGoals(idB, gB, gA);
+  }
+
+  const sorted = sortManagerStandings(rows);
+  const rankIdx = sorted.findIndex((r) => r.clubId === userClubId);
+  return {
+    nextStandings: sorted,
+    nextScorers,
+    userRank: rankIdx >= 0 ? rankIdx + 1 : 18,
+  };
+}
+
+export function computeManagerSeasonAwards(params: {
+  seasonNumber: number;
+  standings: ManagerLeagueRow[];
+  scorers: ManagerLeagueScorer[];
+  userClubId: string;
+  managerName: string;
+}): ManagerSeasonAwards {
+  const { seasonNumber, standings, scorers, userClubId, managerName } = params;
+  const sorted = sortManagerStandings(standings);
+  const championRow = sorted[0] || standings[0];
+  const userRankIdx = sorted.findIndex((r) => r.clubId === userClubId);
+  const userRank = userRankIdx >= 0 ? userRankIdx + 1 : 18;
+  const userRow = sorted[userRankIdx >= 0 ? userRankIdx : 0];
+  const rankMap = new Map(sorted.map((r, i) => [r.clubId, i + 1]));
+  const rowMap = new Map(sorted.map((r) => [r.clubId, r]));
+  const clubMap = new Map(EGYPTIAN_CLUBS.map((c) => [c.id, c]));
+
+  // 1. Best Goalkeeper (Clean sheets * 4 + rating - conceded impact)
+  const gks = scorers.filter((s) => s.position === 'GK');
+  const bestGk = [...gks].sort((a, b) => {
+    const scoreA = a.cleanSheets * 4 + a.rating * 0.45 - (rowMap.get(a.clubId)?.goalsAgainst || 30) * 0.2;
+    const scoreB = b.cleanSheets * 4 + b.rating * 0.45 - (rowMap.get(b.clubId)?.goalsAgainst || 30) * 0.2;
+    return scoreB - scoreA;
+  })[0] || {
+    nameAr: 'محمد الشناوي',
+    nameEn: 'M. El-Shenawy',
+    clubId: championRow.clubId,
+    cleanSheets: 14,
+    rating: 86,
+  };
+
+  // 2. Top Scorer (Golden Boot)
+  const topScorerEntry = [...scorers].sort((a, b) => {
+    if (b.goals !== a.goals) return b.goals - a.goals;
+    if (b.assists !== a.assists) return b.assists - a.assists;
+    return b.rating - a.rating;
+  })[0] || {
+    nameAr: 'وسام أبو علي',
+    nameEn: 'W. Abou Ali',
+    clubId: championRow.clubId,
+    goals: 18,
+  };
+
+  // 3. Best Player of the Season (MVP: goals, assists, team rank & rating)
+  const outfield = scorers.filter((s) => s.position !== 'GK');
+  const bestPlayerEntry = [...outfield].sort((a, b) => {
+    const teamBonusA = Math.max(0, 19 - (rankMap.get(a.clubId) || 18)) * 1.4;
+    const teamBonusB = Math.max(0, 19 - (rankMap.get(b.clubId) || 18)) * 1.4;
+    const mvpA = a.goals * 2.4 + a.assists * 1.4 + a.rating * 0.55 + teamBonusA;
+    const mvpB = b.goals * 2.4 + b.assists * 1.4 + b.rating * 0.55 + teamBonusB;
+    return mvpB - mvpA;
+  })[0] || {
+    nameAr: 'إمام عاشور',
+    nameEn: 'E. Ashour',
+    clubId: championRow.clubId,
+    rating: 87,
+    goals: 12,
+  };
+
+  // 4. Best Manager (Points + rank + overachievement relative to club OVR)
+  const managerScores = sorted.map((row, idx) => {
+    const club = clubMap.get(row.clubId);
+    const expectedRank = Math.max(1, Math.min(18, Math.round((86 - (club?.rating || 72)) * 0.85) + 1));
+    const overachieveBonus = Math.max(0, expectedRank - (idx + 1)) * 2.2;
+    const champBonus = idx === 0 ? 18 : idx <= 2 ? 7 : 0;
+    const score = row.points + overachieveBonus + champBonus;
+    return { row, score };
+  });
+  const topManagerEntry = [...managerScores].sort((a, b) => b.score - a.score)[0] || managerScores[0];
+  const isUserBestManager = topManagerEntry.row.clubId === userClubId;
+  const mgrMeta = AI_CLUB_MANAGERS[topManagerEntry.row.clubId] || {
+    ar: 'المدير الفني البطل',
+    en: 'Champion Manager',
+  };
+
+  const userWonLeague = championRow.clubId === userClubId;
+  const prizeCoins =
+    userRank === 1
+      ? 900_000
+      : userRank === 2
+      ? 600_000
+      : userRank === 3
+      ? 450_000
+      : userRank <= 6
+      ? 300_000
+      : 150_000;
+
+  return {
+    seasonNumber,
+    championClubId: championRow.clubId,
+    userRank,
+    userPoints: userRow?.points ?? 0,
+    userWonLeague,
+    prizeCoins,
+    bestGoalkeeper: {
+      nameAr: bestGk.nameAr,
+      nameEn: bestGk.nameEn,
+      clubId: bestGk.clubId,
+      cleanSheets: bestGk.cleanSheets,
+      rating: bestGk.rating,
+    },
+    bestPlayer: {
+      nameAr: bestPlayerEntry.nameAr,
+      nameEn: bestPlayerEntry.nameEn,
+      clubId: bestPlayerEntry.clubId,
+      rating: bestPlayerEntry.rating,
+      goals: bestPlayerEntry.goals,
+    },
+    topScorer: {
+      nameAr: topScorerEntry.nameAr,
+      nameEn: topScorerEntry.nameEn,
+      clubId: topScorerEntry.clubId,
+      goals: topScorerEntry.goals,
+    },
+    bestManager: {
+      managerNameAr: isUserBestManager ? managerName || 'النبراوي' : mgrMeta.ar,
+      managerNameEn: isUserBestManager ? managerName || 'El-Nabraawy' : mgrMeta.en,
+      clubId: topManagerEntry.row.clubId,
+      points: topManagerEntry.row.points,
+      isUser: isUserBestManager,
+    },
   };
 }
 

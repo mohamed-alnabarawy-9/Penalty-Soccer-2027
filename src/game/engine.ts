@@ -169,18 +169,22 @@ export class PenaltyEngine {
   private shotResolved = false;
   private shotOutcome: ShotOutcome | null = null;
   private hitWoodworkThisShot = false;
-  private hitGoalNetThisShot = false;
+  public hitGoalNetThisShot = false;
   private hitTargetThisShot = false;
   private hitWallThisShot = false;
+  public ballCompression = 0;
+  public ballImpactDir: Vec3 = { x: 0, y: 0, z: -1 };
 
   // Striker animation state
-  public strikerPos: Vec3 = { x: -0.32, y: 0, z: PENALTY_Z + 1.38 };
+  public readonly strikeDuration = 1.06;
+  public strikerPos: Vec3 = { x: -0.74, y: 0, z: PENALTY_Z + 1.52 };
   public strikerProgress = 0;
   public strikerRunStage: 'step_back' | 'sprint' | 'kick_windup' = 'step_back';
   public strikerStageProgress = 0;
   public strikerStrikeSwing = 0;
   public strikerKickCycle = 0;
   public strikerHasKicked = false;
+  private plantTurfDone = false;
   public strikerBend = 0;
   public strikerFacingDir = -1;
   public playerReaction: PlayerReaction = 'none';
@@ -200,6 +204,7 @@ export class PenaltyEngine {
   public keeperDiveProgress = 0;
   public keeperTarget: Vec3 = { x: 0, y: 0, z: 0.16 };
   public keeperDiveApexY = 0;
+  private keeperSlideTurfDone = false;
   private hasCustomDiveTarget = false;
   public keeperIdlePhase = 0;
   public keeperReaction: PlayerReaction = 'none';
@@ -381,6 +386,12 @@ export class PenaltyEngine {
       y: 0,
       z: this.spotPos.z - dirZ * backDist - rightZ * sideLeftOffset,
     };
+  }
+
+  public getShotTargetX(): number {
+    return this.phase === 'aiming' || this.phase === 'charging'
+      ? this.aimX
+      : this.queuedShot.tx;
   }
 
   private getDefaultCam(): { pos: Vec3; look: Vec3 } {
@@ -634,7 +645,7 @@ export class PenaltyEngine {
       this.stadiumIntroStep = null;
       this.ballCarried = false;
       this.ballPos = { ...this.spotPos };
-      this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
+      this.strikerPos = this.computeStrikerSpotOffset(1.52, 0.74);
       if (this.role === 'save') {
         this.prepareOpponentShot();
       }
@@ -683,7 +694,7 @@ export class PenaltyEngine {
     this.ballCarried = false;
     this.strikerBend = 0;
     this.ballPos = { ...this.spotPos };
-    this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
+    this.strikerPos = this.computeStrikerSpotOffset(1.52, 0.74);
     this.stadiumIntroStep = null;
     this.curtainAlpha = 0.85;
     this.fadeDir = 'in';
@@ -769,6 +780,8 @@ export class PenaltyEngine {
     this.hitGoalNetThisShot = false;
     this.hitTargetThisShot = false;
     this.hitWallThisShot = false;
+    this.ballCompression = 0;
+    this.ballImpactDir = { x: 0, y: 0, z: -1 };
     this.wallJumpY = 0;
 
     this.strikerProgress = 0;
@@ -777,6 +790,7 @@ export class PenaltyEngine {
     this.strikerStrikeSwing = 0;
     this.strikerKickCycle = 0;
     this.strikerHasKicked = false;
+    this.plantTurfDone = false;
     this.strikerBend = 0;
     this.strikerFacingDir = -1;
     this.playerReaction = 'none';
@@ -789,6 +803,7 @@ export class PenaltyEngine {
     this.keeperDiveProgress = 0;
     this.keeperTarget = { x: 0, y: 0, z: 0.16 };
     this.keeperDiveApexY = 0;
+    this.keeperSlideTurfDone = false;
     this.hasCustomDiveTarget = false;
     this.aiKeeperReacted = false;
     this.keeperReaction = 'none';
@@ -912,7 +927,7 @@ export class PenaltyEngine {
       this.resetCamera();
       this.ballCarried = false;
       this.ballPos = { ...this.spotPos };
-      this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
+      this.strikerPos = this.computeStrikerSpotOffset(1.52, 0.74);
       if (this.mode === 'timed_targets') {
         this.phase = 'aiming';
         this.banner = null;
@@ -933,7 +948,7 @@ export class PenaltyEngine {
       this.resetCamera();
       this.ballCarried = false;
       this.ballPos = { ...this.spotPos };
-      this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
+      this.strikerPos = this.computeStrikerSpotOffset(1.52, 0.74);
       this.prepareOpponentShot();
     }
 
@@ -1239,7 +1254,7 @@ export class PenaltyEngine {
 
     const s = this.opponentStrength;
     const smartChance = 0.28 + s * 0.54;
-    const reaction = 0.24 - s * 0.16;
+    const reaction = Math.max(0.05, 0.14 - s * 0.08);
     this.aiKeeperReactionDelay = reaction;
     this.aiKeeperReacted = false;
 
@@ -1382,32 +1397,32 @@ export class PenaltyEngine {
 
     switch (dir) {
       case 'left-high':
-        this.keeperTarget = { x: -2.66, y: 1.58, z: 0.2 };
-        this.keeperDiveApexY = 0.92;
+        this.keeperTarget = { x: -2.58, y: 1.62, z: 0.2 };
+        this.keeperDiveApexY = 0.96;
         break;
       case 'left-mid':
-        this.keeperTarget = { x: -2.75, y: 0.98, z: 0.2 };
-        this.keeperDiveApexY = 0.56;
+        this.keeperTarget = { x: -2.68, y: 1.02, z: 0.2 };
+        this.keeperDiveApexY = 0.62;
         break;
       case 'left-low':
-        this.keeperTarget = { x: -2.84, y: 0.38, z: 0.2 };
-        this.keeperDiveApexY = 0.26;
+        this.keeperTarget = { x: -2.78, y: 0.36, z: 0.2 };
+        this.keeperDiveApexY = 0.24;
         break;
       case 'center':
-        this.keeperTarget = { x: this.keeperBaseX * 0.25, y: 0.88, z: 0.24 };
+        this.keeperTarget = { x: this.keeperBaseX * 0.2, y: 0.92, z: 0.24 };
         this.keeperDiveApexY = 0.36;
         break;
       case 'right-low':
-        this.keeperTarget = { x: 2.84, y: 0.38, z: 0.2 };
-        this.keeperDiveApexY = 0.26;
+        this.keeperTarget = { x: 2.78, y: 0.36, z: 0.2 };
+        this.keeperDiveApexY = 0.24;
         break;
       case 'right-mid':
-        this.keeperTarget = { x: 2.75, y: 0.98, z: 0.2 };
-        this.keeperDiveApexY = 0.56;
+        this.keeperTarget = { x: 2.68, y: 1.02, z: 0.2 };
+        this.keeperDiveApexY = 0.62;
         break;
       case 'right-high':
-        this.keeperTarget = { x: 2.66, y: 1.58, z: 0.2 };
-        this.keeperDiveApexY = 0.92;
+        this.keeperTarget = { x: 2.58, y: 1.62, z: 0.2 };
+        this.keeperDiveApexY = 0.96;
         break;
     }
   }
@@ -1452,14 +1467,23 @@ export class PenaltyEngine {
     };
 
     this.ballSpin = {
-      x: -15 - power * 11,
+      x: -16 - power * 12,
       y: spinY * 3.3,
-      z: -this.ballVel.x * 1.45,
+      z: -this.ballVel.x * 1.55 - spinY * 0.45,
     };
+
+    const velLen = Math.hypot(this.ballVel.x, this.ballVel.y, this.ballVel.z) || 1;
+    this.ballImpactDir = {
+      x: this.ballVel.x / velLen,
+      y: this.ballVel.y / velLen,
+      z: this.ballVel.z / velLen,
+    };
+    this.ballCompression = Math.min(0.24, 0.13 + power * 0.11);
 
     this.phase = 'ball_flight';
     this.phaseTimer = 0;
     soundEngine.playKick(power);
+    this.triggerShake(0.085, 1.3 + power * 1.6);
 
     if (
       this.role === 'save' &&
@@ -1474,18 +1498,20 @@ export class PenaltyEngine {
       );
     }
 
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 12; i++) {
+      const isChalk = i % 4 === 0;
+      const isSoil = i % 4 === 1;
       this.particles.push({
-        x: this.ballPos.x + (Math.random() - 0.5) * 0.25,
+        x: this.ballPos.x + (Math.random() - 0.5) * 0.24,
         y: 0.04,
-        z: this.ballPos.z,
-        vx: (Math.random() - 0.5) * 2.4,
-        vy: 1.0 + Math.random() * 1.9,
-        vz: (Math.random() - 0.5) * 1.6,
-        color: '#2e7d32',
-        size: 3 + Math.random() * 3,
+        z: this.ballPos.z + 0.06,
+        vx: (Math.random() - 0.5) * 2.8 + this.ballImpactDir.x * 1.4,
+        vy: 1.1 + Math.random() * 2.1,
+        vz: this.ballImpactDir.z * (1.2 + Math.random() * 1.6) + (Math.random() - 0.5) * 1.0,
+        color: isChalk ? '#e2e8f0' : isSoil ? '#5c4033' : '#2e7d32',
+        size: 3 + Math.random() * 2.5,
         life: 0,
-        maxLife: 0.48,
+        maxLife: 0.46,
       });
     }
   }
@@ -1548,6 +1574,9 @@ export class PenaltyEngine {
 
     this.crowdTime += clampedDt;
     this.keeperIdlePhase += clampedDt * 5.2;
+    if (this.ballCompression > 0) {
+      this.ballCompression = Math.max(0, this.ballCompression - clampedDt * 2.8);
+    }
     this.crowdExcitement = Math.max(
       this.phase === 'stadium_intro' ? 0.65 : 0,
       this.crowdExcitement - clampedDt * 0.42
@@ -1806,17 +1835,18 @@ export class PenaltyEngine {
           this.ballCarried = false;
           this.ballPos = { x: 0, y: BALL_RADIUS, z: PENALTY_Z };
           this.strikerKickCycle += clampedDt * 5.6;
+          const endPoise = this.computeStrikerSpotOffset(1.52, 0.74);
           this.strikerPos = {
-            x: -0.14 + (-0.32 - -0.14) * rk,
+            x: -0.14 + (endPoise.x - -0.14) * rk,
             y: 0,
-            z: PENALTY_Z + 0.42 + (1.38 - 0.42) * rk,
+            z: PENALTY_Z + 0.42 + (endPoise.z - (PENALTY_Z + 0.42)) * rk,
           };
         }
       } else if (this.fadeDir === 'none') {
         this.strikerBend = 0;
         this.ballCarried = false;
         this.ballPos = { ...this.spotPos };
-        this.strikerPos = this.computeStrikerSpotOffset(1.38, 0.32);
+        this.strikerPos = this.computeStrikerSpotOffset(1.52, 0.74);
         this.phase = 'fading';
         this.fadeDir = 'out';
         this.pendingActionAfterFade = () => {
@@ -1907,8 +1937,8 @@ export class PenaltyEngine {
       this.phaseTimer += clampedDt;
       const t = Math.min(1, this.phaseTimer / placeDuration);
 
-      const approachPos = this.computeStrikerSpotOffset(0.42, 0.14);
-      const poisePos = this.computeStrikerSpotOffset(1.38, 0.32);
+      const approachPos = this.computeStrikerSpotOffset(0.42, 0.16);
+      const poisePos = this.computeStrikerSpotOffset(1.52, 0.74);
 
       if (t < 0.48) {
         const k = t / 0.48;
@@ -2072,7 +2102,7 @@ export class PenaltyEngine {
         }
       }
       this.chargeHudCooldown += clampedDt;
-      if (this.chargeHudCooldown >= 0.032) {
+      if (this.chargeHudCooldown >= 0.048) {
         this.chargeHudCooldown = 0;
         this.emitHud();
       }
@@ -2080,22 +2110,22 @@ export class PenaltyEngine {
 
     // Realistic Penalty / Free-Kick Run-Up relative to spotPos
     if (this.phase === 'running') {
-      const stepBackEnd = 0.46;
-      const sprintEnd = 1.08;
-      const strikeEnd = 1.28;
+      const stepBackEnd = 0.16;
+      const sprintEnd = 0.84;
+      const strikeEnd = this.strikeDuration;
       this.phaseTimer += clampedDt;
       this.strikerProgress = Math.min(1, this.phaseTimer / strikeEnd);
 
-      const poise = this.computeStrikerSpotOffset(1.38, 0.32);
-      const back = this.computeStrikerSpotOffset(1.72, 1.06);
-      const plant = this.computeStrikerSpotOffset(0.34, 0.24);
+      const poise = this.computeStrikerSpotOffset(1.52, 0.74);
+      const back = this.computeStrikerSpotOffset(1.60, 0.82);
+      const plant = this.computeStrikerSpotOffset(0.26, 0.36);
 
       if (this.phaseTimer < stepBackEnd) {
         this.strikerRunStage = 'step_back';
         const p = Math.min(1, this.phaseTimer / stepBackEnd);
         this.strikerStageProgress = p;
-        const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
-        this.strikerKickCycle += clampedDt * 5.2;
+        const ease = p * p * (3 - 2 * p);
+        this.strikerKickCycle += clampedDt * 4.5;
         this.strikerStrikeSwing = 0;
         this.strikerPos = {
           x: poise.x + (back.x - poise.x) * ease,
@@ -2106,11 +2136,11 @@ export class PenaltyEngine {
         this.strikerRunStage = 'sprint';
         const p = Math.min(1, (this.phaseTimer - stepBackEnd) / (sprintEnd - stepBackEnd));
         this.strikerStageProgress = p;
-        const accel = p * p * (1.5 - 0.5 * p);
-        this.strikerKickCycle += clampedDt * (6.0 + p * 9.5);
+        const accel = p * p * (1.55 - 0.55 * p);
+        this.strikerKickCycle += clampedDt * (7.2 + p * 8.8);
         this.strikerStrikeSwing = 0;
         const { rightX } = this.getSpotBasis();
-        const arcBowX = -Math.sin(p * Math.PI) * 0.14 * rightX;
+        const arcBowX = -Math.sin(p * Math.PI) * 0.16 * rightX;
         this.strikerPos = {
           x: back.x + (plant.x - back.x) * accel + arcBowX,
           y: 0,
@@ -2121,10 +2151,27 @@ export class PenaltyEngine {
         const p = Math.min(1, (this.phaseTimer - sprintEnd) / (strikeEnd - sprintEnd));
         this.strikerStageProgress = p;
         this.strikerStrikeSwing =
-          p < 0.52
-            ? -Math.sin((p / 0.52) * Math.PI * 0.5)
-            : -1 + ((p - 0.52) / 0.48) * 1.95;
+          p < 0.48
+            ? -Math.sin((p / 0.48) * Math.PI * 0.5)
+            : -1 + ((p - 0.48) / 0.52) * 1.95;
         this.strikerPos = { ...plant };
+        if (p >= 0.2 && !this.plantTurfDone) {
+          this.plantTurfDone = true;
+          for (let i = 0; i < 4; i++) {
+            this.particles.push({
+              x: plant.x + (Math.random() - 0.5) * 0.18,
+              y: 0.03,
+              z: plant.z + (Math.random() - 0.5) * 0.14,
+              vx: (Math.random() - 0.5) * 1.4,
+              vy: 0.7 + Math.random() * 0.9,
+              vz: 0.6 + Math.random() * 0.9,
+              color: i % 2 === 0 ? '#5c4033' : '#2e7d32',
+              size: 2.5,
+              life: 0,
+              maxLife: 0.34,
+            });
+          }
+        }
       }
 
       if (this.phaseTimer >= strikeEnd && !this.strikerHasKicked) {
@@ -2159,22 +2206,45 @@ export class PenaltyEngine {
 
       if (this.keeperDiveDir) {
         const diveRate =
-          this.role === 'save' ? 2.45 * this.keeperSpeedMult : 2.45;
+          this.role === 'save' ? 2.68 * this.keeperSpeedMult : 2.68;
         this.keeperDiveProgress = Math.min(
           1,
           this.keeperDiveProgress + clampedDt * diveRate
         );
         const p = this.keeperDiveProgress;
-        const horizEase = 1 - Math.pow(1 - p, 2.35);
+        const horizEase = 1 - Math.pow(1 - p, 2.55);
         this.keeperPos.x =
           this.keeperDiveStartX +
           (this.keeperTarget.x - this.keeperDiveStartX) * horizEase;
         const arc =
           this.keeperDiveDir === 'center'
-            ? Math.sin(Math.min(1, p) * Math.PI)
-            : Math.sin(Math.min(1, p * 0.94) * Math.PI);
-        this.keeperPos.y = Math.max(0.06, this.keeperDiveApexY * arc);
+            ? Math.sin(p * Math.PI)
+            : Math.sin(Math.pow(p, 0.82) * Math.PI);
+        this.keeperPos.y = Math.max(0, this.keeperDiveApexY * arc);
         this.keeperPos.z = this.keeperTarget.z;
+        if (
+          this.keeperDiveDir !== 'center' &&
+          p >= 0.74 &&
+          this.keeperPos.y < 0.3 &&
+          !this.keeperSlideTurfDone
+        ) {
+          this.keeperSlideTurfDone = true;
+          const slideSign = Math.sign(this.keeperTarget.x - this.keeperDiveStartX || 1);
+          for (let i = 0; i < 6; i++) {
+            this.particles.push({
+              x: this.keeperPos.x + (Math.random() - 0.5) * 0.35,
+              y: 0.04,
+              z: this.keeperPos.z + (Math.random() - 0.5) * 0.2,
+              vx: slideSign * (0.9 + Math.random() * 1.4),
+              vy: 0.6 + Math.random() * 1.1,
+              vz: (Math.random() - 0.5) * 0.8,
+              color: i % 2 === 0 ? '#2e7d32' : '#5c4033',
+              size: 2.8,
+              life: 0,
+              maxLife: 0.4,
+            });
+          }
+        }
       }
 
       const substeps = 6;
@@ -2225,13 +2295,25 @@ export class PenaltyEngine {
       if (this.keeperDiveDir) {
         this.keeperDiveProgress = Math.min(
           1,
-          this.keeperDiveProgress + clampedDt * 1.4
+          this.keeperDiveProgress + clampedDt * 1.65
         );
-        const slideEase = 1 - Math.pow(1 - this.keeperDiveProgress, 2.2);
+        const p = this.keeperDiveProgress;
+        const slideEase = 1 - Math.pow(1 - p, 2.4);
         this.keeperPos.x =
           this.keeperDiveStartX +
           (this.keeperTarget.x - this.keeperDiveStartX) * slideEase;
-        this.keeperPos.y = Math.max(0.0, this.keeperPos.y - clampedDt * 2.3);
+        const smoothArcY =
+          p < 1
+            ? this.keeperDiveApexY *
+              Math.sin(
+                (this.keeperDiveDir === 'center' ? p : Math.pow(p, 0.82)) *
+                  Math.PI
+              )
+            : 0;
+        this.keeperPos.y = Math.max(
+          0,
+          this.keeperPos.y + (smoothArcY - this.keeperPos.y) * Math.min(1, clampedDt * 14)
+        );
       }
 
       const waitDur =
@@ -2495,10 +2577,30 @@ export class PenaltyEngine {
               this.opponentStrength * 14
           )
         );
-        this.ballVel.z = Math.abs(this.ballVel.z) * 0.42 + 2.5;
-        this.ballVel.x += (this.ballPos.x - kCenterX) * 4.5;
-        this.ballVel.y = Math.max(2.2, this.ballVel.y * 0.4 + 2.5);
+        const deflectSign =
+          Math.abs(this.ballPos.x - kCenterX) > 0.06
+            ? Math.sign(this.ballPos.x - kCenterX)
+            : Math.sign(this.ballPos.x || (Math.random() < 0.5 ? -1 : 1));
+        this.ballPos.z = Math.max(this.ballPos.z, 0.54);
+        this.ballVel.z = Math.max(4.6, Math.abs(this.ballVel.z) * 0.45 + 2.9);
+        this.ballVel.x =
+          deflectSign * (3.6 + Math.min(4.5, Math.abs(this.ballPos.x - kCenterX) * 4.4));
+        this.ballVel.y = Math.max(2.4, Math.abs(this.ballVel.y) * 0.42 + 2.3);
         this.ballSpin.y *= -0.5;
+        for (let i = 0; i < 8; i++) {
+          this.particles.push({
+            x: this.ballPos.x,
+            y: Math.max(0.15, this.ballPos.y),
+            z: this.ballPos.z,
+            vx: (Math.random() - 0.5) * 4.5 + deflectSign * 1.4,
+            vy: 0.8 + Math.random() * 2.5,
+            vz: 1.0 + Math.random() * 2.8,
+            color: i % 2 === 0 ? '#f8fafc' : '#38bdf8',
+            size: 3,
+            life: 0,
+            maxLife: 0.36,
+          });
+        }
         soundEngine.playSave();
         this.triggerShake(0.2, 5);
         this.resolveShot('saved', saveQuality);
@@ -2542,29 +2644,41 @@ export class PenaltyEngine {
         }
 
         const penetration = netPlaneZ - this.ballPos.z;
-        const maxPocket = 1.12;
+        const maxPocket = 0.85;
         if (this.ballVel.z < 0) {
-          this.ballVel.z += Math.min(28, 12 + penetration * 32) * dt * 8.5;
-          if (this.ballVel.z > -1.2 && penetration > 0.35) {
-            this.ballVel.z = 2.4;
+          this.ballVel.z += Math.min(34, 14 + penetration * 36) * dt * 7.5;
+          if (this.ballVel.z > -0.5) {
+            this.ballVel.z = 0.48;
           }
         }
         if (this.ballPos.z < netPlaneZ - maxPocket) {
           this.ballPos.z = netPlaneZ - maxPocket;
-          this.ballVel.z = Math.abs(this.ballVel.z) * 0.25 + 1.8;
+          this.ballVel.z = Math.min(0.85, Math.abs(this.ballVel.z) * 0.04 + 0.35);
         }
-        this.ballVel.x *= Math.pow(0.25, dt * 3);
-        this.ballVel.y *= Math.pow(0.3, dt * 3);
+        this.ballVel.x *= Math.pow(0.16, dt * 3.5);
+        this.ballVel.y = Math.min(this.ballVel.y, 0.5) * Math.pow(0.24, dt * 3.2);
+      }
+
+      // Keep scored ball naturally resting inside the goal net pocket instead of rolling back onto the pitch
+      if (this.hitGoalNetThisShot) {
+        const settleDamp = Math.pow(0.22, dt * 2.4);
+        this.ballVel.x *= settleDamp;
+        if (this.ballVel.z > 0) {
+          this.ballVel.z *= Math.pow(0.15, dt * 3.2);
+        }
+        if (this.ballPos.z > -0.25 && this.ballVel.z > 0) {
+          this.ballVel.z = -0.08;
+        }
       }
 
       if (Math.abs(this.ballPos.x) >= GOAL_HALF_W - BALL_RADIUS) {
         this.ballPos.x =
           Math.sign(this.ballPos.x) * (GOAL_HALF_W - BALL_RADIUS);
-        this.ballVel.x = -this.ballVel.x * 0.25;
+        this.ballVel.x = -this.ballVel.x * 0.22;
       }
       if (this.ballPos.y >= GOAL_H - BALL_RADIUS) {
         this.ballPos.y = GOAL_H - BALL_RADIUS;
-        this.ballVel.y = -this.ballVel.y * 0.25;
+        this.ballVel.y = -this.ballVel.y * 0.22;
       }
     }
   }
